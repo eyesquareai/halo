@@ -306,6 +306,19 @@ def latest_checkpoint(run_id, checkpoint_subdir="checkpoint", merged_name="merge
         raise FileNotFoundError(f"No full or adapter checkpoint under {checkpoint_dir}")
     return max(candidates, key=lambda path: path.stat().st_mtime)
 
+
+def latest_adapter_checkpoint(run_id, checkpoint_subdir="checkpoint"):
+    checkpoint_dir = run_dir(run_id) / checkpoint_subdir
+    candidates = [
+        path
+        for path in checkpoint_dir.glob("checkpoint-*")
+        if (path / "adapter_config.json").exists()
+    ]
+    if not candidates:
+        return latest_checkpoint(run_id, checkpoint_subdir)
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
 def load_model(resolved_model):
     import torch
     from transformers import AutoModelForImageTextToText, AutoTokenizer
@@ -361,12 +374,13 @@ def sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_pro
         generate_split,
         known_identities,
         select_rejection_rows,
+        verify_answer,
         write_train_jsonl,
     )
 
     started = time.time()
     torch.manual_seed(seed)
-    resolved_model = str(latest_checkpoint(run_id))
+    resolved_model = str(latest_adapter_checkpoint(run_id))
     model, tokenizer, base_model = load_model(resolved_model)
     seen = known_identities()
     prompt_rows = generate_split(seed, sample_prompts, seen)
@@ -382,21 +396,53 @@ def sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_pro
             for row in batch
         ]
         inputs = tokenizer(prompts, return_tensors="pt", padding=True).to(model.device)
+        prompt_width = inputs["input_ids"].shape[1]
         with torch.no_grad():
-            outputs = model.generate(
+            greedy_outputs = model.generate(
                 **inputs,
-                max_new_tokens=96,
-                do_sample=True,
-                temperature=temperature,
-                top_p=0.95,
-                num_return_sequences=samples_per_prompt,
+                max_new_tokens=160,
+                do_sample=False,
                 pad_token_id=tokenizer.pad_token_id,
             )
-        prompt_width = inputs["input_ids"].shape[1]
-        texts = [tokenizer.decode(output[prompt_width:], skip_special_tokens=True) for output in outputs]
+            sampled_outputs = []
+            if samples_per_prompt > 1:
+                sampled_outputs = model.generate(
+                    **inputs,
+                    max_new_tokens=160,
+                    do_sample=True,
+                    temperature=temperature,
+                    top_p=0.95,
+                    num_return_sequences=samples_per_prompt - 1,
+                    pad_token_id=tokenizer.pad_token_id,
+                )
+        greedy_texts = [
+            tokenizer.decode(output[prompt_width:], skip_special_tokens=True)
+            for output in greedy_outputs
+        ]
+        sampled_texts = [
+            tokenizer.decode(output[prompt_width:], skip_special_tokens=True)
+            for output in sampled_outputs
+        ]
         for index in range(len(batch)):
-            candidates_by_prompt.append(texts[index * samples_per_prompt : (index + 1) * samples_per_prompt])
+            start = index * (samples_per_prompt - 1)
+            candidates_by_prompt.append(
+                [greedy_texts[index]]
+                + sampled_texts[start : start + samples_per_prompt - 1]
+            )
     selected = select_rejection_rows(prompt_rows, candidates_by_prompt)
+    all_candidates = [candidate for candidates in candidates_by_prompt for candidate in candidates]
+    candidate_solved = sum(
+        verify_answer(row["starts"], row["targets"], candidate)
+        for row, candidates in zip(prompt_rows, candidates_by_prompt)
+        for candidate in candidates
+    )
+    greedy_solved = sum(
+        verify_answer(row["starts"], row["targets"], candidates[0])
+        for row, candidates in zip(prompt_rows, candidates_by_prompt)
+    )
+    done_candidates = sum(
+        candidate.strip().splitlines()[-1:] == ["DONE"] for candidate in all_candidates
+    )
     selected_identities = {row["identity"] for row in selected}
     unsolved_gold = [row for row in prompt_rows if row["identity"] not in selected_identities]
     replay_needed = 2 * len(selected)
@@ -430,6 +476,16 @@ def sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_pro
         "curriculum": curriculum,
         "unique_solved_prompts": len(selected),
         "pass_at_k_rate": len(selected) / sample_prompts if sample_prompts else 0,
+        "greedy_solved_prompts": greedy_solved,
+        "greedy_solved_rate": greedy_solved / sample_prompts if sample_prompts else 0,
+        "candidate_solved": candidate_solved,
+        "candidate_solved_rate": candidate_solved / len(all_candidates) if all_candidates else 0,
+        "done_rate": done_candidates / len(all_candidates) if all_candidates else 0,
+        "mean_candidate_chars": round(
+            sum(len(candidate) for candidate in all_candidates) / len(all_candidates), 1
+        ) if all_candidates else 0,
+        "max_new_tokens": 160,
+        "candidates_per_prompt": "1 greedy + sampled remainder",
         "replay_rows": len(replay_rows),
         "stage2_rows": len(stage2_rows),
         "min_rejection_solved": MIN_REJECTION_SOLVED,
@@ -495,6 +551,10 @@ def evaluate_impl(
         resolved_model = MODEL_ID
     elif model_path == "latest":
         resolved_model = str(latest_checkpoint(run_id))
+    elif model_path == "adapter":
+        resolved_model = str(latest_adapter_checkpoint(run_id))
+    elif model_path == "merged":
+        resolved_model = str(run_dir(run_id) / "merged")
     elif model_path == "stage2":
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage2", "merged-stage2"))
     else:
@@ -533,7 +593,7 @@ def evaluate_impl(
                     "exact": text.strip() == row["answer"].strip(),
                 }
             )
-    label = model_path if model_path in {"base", "stage2"} else "trained"
+    label = model_path if model_path in {"base", "stage2", "adapter", "merged"} else "trained"
     result = {
         "run_id": run_id,
         "label": label,
@@ -673,6 +733,10 @@ def main(
         result = evaluate.remote(confirm, run_id, seed, eval_n, "base")
     elif mode == "eval-trained":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "latest")
+    elif mode == "eval-adapter":
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "adapter")
+    elif mode == "eval-merged":
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "merged")
     elif mode == "sample-rejection":
         sampler = sample_rejection_b200 if hardware == "B200" else sample_rejection_h200
         result = sampler.remote(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
@@ -687,5 +751,5 @@ def main(
     elif mode == "merge-stage2":
         result = merge_adapter.remote(confirm, run_id, "checkpoint-stage2", "merged-stage2")
     else:
-        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, sample-rejection, train-stage2, eval-stage2, merge, or merge-stage2")
+        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, or merge-stage2")
     print(json.dumps(result, indent=2))
