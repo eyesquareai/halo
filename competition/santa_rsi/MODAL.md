@@ -4,6 +4,26 @@ This bundle trains `google/gemma-4-26B-A4B-it` with Halo SFT on synthetic regist
 
 Your Modal token stays on your own machine after `modal setup`. Do not send the token or put it in this bundle.
 
+## Windows (cmd.exe)
+
+`run.sh` is a bash script and does not run in Windows cmd. Run the Modal commands directly instead; no `./` prefix. From the repository root:
+
+```bat
+git pull origin work
+cd competition\santa_rsi
+modal profile current
+modal run modal_app.py --mode preflight
+modal secret list
+set MODAL_IMAGE_BUILDER_VERSION=2025.06
+modal run modal_app.py --mode smoke --confirm SPEND --run-id santa-rsi-v1 --seed 42 --variant lora-ep2
+modal run modal_app.py --mode train --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 120 --variant lora-ep2
+modal run modal_app.py --mode eval-base --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-trained --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode merge --confirm SPEND --run-id santa-rsi-v1
+```
+
+Run them one stage at a time in this order: preflight, then smoke, and only train after smoke completes. If `modal secret list` shows no `huggingface-secret`, create it once as in section 2 before smoke. `set MODAL_IMAGE_BUILDER_VERSION=2025.06` applies only to the current cmd window, so repeat it after reopening cmd. The defaults above are run ID `santa-rsi-v1`, seed 42, variant `lora-ep2` (`H200:2`), 120 train steps, and 128 eval rows on one `H200`. Every paid stage needs `--confirm SPEND`; preflight starts no paid GPU run.
+
 ## 1. Check local setup
 
 ```bash
