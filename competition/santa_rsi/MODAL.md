@@ -28,33 +28,41 @@ Skip the create command if `huggingface-secret` already exists.
 ## 3. Smoke run first
 
 ```bash
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run modal_app.py --mode smoke --confirm SPEND --run-id santa-rsi-v1 --seed 42
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run modal_app.py --mode smoke --confirm SPEND --run-id santa-rsi-v1 --seed 42 --variant lora-ep2
 ```
 
-Cost guard: `B200:8`, 2 training steps, 45-minute timeout, no retries, one container. The first run also pulls the Halo image and model, so it can use much of the timeout before training starts.
+Variants: `full-ep8` (`B200:8`), `full-ep8-h200` (`H200:8`), `lora-ep2` (`H200:2`), `lora-ep2-b200` (`B200:2`), `lora-ep4` (`H200:4`), `lora-ep4-b200` (`B200:4`). LoRA is attention-only r64/alpha128 at LR 1e-4; gradient accumulation keeps the same packed global batch as full EP8. Cost guard: 2 training steps, 45-minute timeout, no retries, one container. The first run also pulls the Halo image and model, so it can use much of the timeout before training starts.
 
 ## 4. Train
 
 Only run this after the smoke run completes and you have checked your Modal credit and billing page.
 
 ```bash
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run modal_app.py --mode train --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 120
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run modal_app.py --mode train --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 120 --variant lora-ep2
 ```
 
-Cost guard: `B200:8`, at most 160 steps enforced in code, 2-hour timeout, no retries, one container. Timeout caps duration, not an exact dollar amount.
+Cost guard: the selected variant GPU count, at most 160 steps enforced in code, 2-hour timeout, no retries, one container. Timeout caps duration, not an exact dollar amount.
 
 ## 5. Evaluate base and trained models
 
 Use the same seed and row count for both.
 
 ```bash
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run modal_app.py --mode eval-base --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128
-MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run modal_app.py --mode eval-trained --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run modal_app.py --mode eval-base --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run modal_app.py --mode eval-trained --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
 ```
 
-Cost guard for each eval: one `B200`, at most 256 rows enforced in code, 1-hour timeout, no retries, one container. Decoding is greedy. The exact verifier checks every register step and whether all three targets are present.
+Eval loads a full checkpoint, a merged checkpoint, or a LoRA adapter on its base model. Cost guard for each eval: one selected `B200`/`H200`, at most 256 rows enforced in code, 1-hour timeout, no retries, one container. Decoding is greedy. The exact verifier checks every register step and whether all three targets are present.
 
-## 6. Inspect or download outputs
+## 6. Merge a LoRA adapter
+
+```bash
+MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run modal_app.py --mode merge --confirm SPEND --run-id santa-rsi-v1
+```
+
+This CPU streaming merge writes `/santa-rsi/<run-id>/merged` on the volume; later `eval-trained` prefers it over the adapter.
+
+## 7. Inspect or download outputs
 
 ```bash
 modal volume ls halo-runs /santa-rsi/santa-rsi-v1

@@ -15,29 +15,42 @@ MAX_EVAL_ROWS = 256
 
 app = modal.App("halo-santa-synthetic-rsi")
 volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True, version=2)
-image = (
-    modal.Image.from_registry("public.ecr.aws/whitecircle/halo:blackwell-1.3.0")
-    .entrypoint([])
-    .run_commands(
-        "pip install --upgrade 'typing_extensions>=4.14' 'aiohttp>=3.12' "
-        "'whitehalo==1.3.0'"
+def halo_image(arch):
+    return (
+        modal.Image.from_registry(f"public.ecr.aws/whitecircle/halo:{arch}-1.3.0")
+        .entrypoint([])
+        .run_commands(
+            "pip install --upgrade 'typing_extensions>=4.14' 'aiohttp>=3.12' "
+            "'whitehalo==1.3.0'"
+        )
+        .env(
+            {
+                "HALO_IN_CONTAINER": "1",
+                "PYTHONPATH": "/workspace",
+                "CUDA_DEVICE_MAX_CONNECTIONS": "1",
+                "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+                "HF_HOME": "/mnt/halo/hf",
+                "HF_DATASETS_CACHE": "/mnt/halo/hf/datasets",
+                "TMPDIR": "/mnt/halo/tmp",
+                "HALO_DATA_ROOT": "/mnt/halo",
+                "TOKENIZERS_PARALLELISM": "false",
+            }
+        )
+        .add_local_python_source("santa_synthetic")
     )
-    .env(
-        {
-            "HALO_IN_CONTAINER": "1",
-            "PYTHONPATH": "/workspace",
-            "CUDA_DEVICE_MAX_CONNECTIONS": "1",
-            "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
-            "HF_HOME": "/mnt/halo/hf",
-            "HF_DATASETS_CACHE": "/mnt/halo/hf/datasets",
-            "TMPDIR": "/mnt/halo/tmp",
-            "HALO_DATA_ROOT": "/mnt/halo",
-            "TOKENIZERS_PARALLELISM": "false",
-        }
-    )
-    .add_local_python_source("santa_synthetic")
-)
+
+
+blackwell_image = halo_image("blackwell")
+hopper_image = halo_image("hopper")
 hf_secret = modal.Secret.from_name("huggingface-secret")
+VARIANTS = {
+    "full-ep8": {"ep": 8, "peft": False, "gpu": "B200:8", "hardware": "B200"},
+    "full-ep8-h200": {"ep": 8, "peft": False, "gpu": "H200:8", "hardware": "H200"},
+    "lora-ep2": {"ep": 2, "peft": True, "gpu": "H200:2", "hardware": "H200"},
+    "lora-ep2-b200": {"ep": 2, "peft": True, "gpu": "B200:2", "hardware": "B200"},
+    "lora-ep4": {"ep": 4, "peft": True, "gpu": "H200:4", "hardware": "H200"},
+    "lora-ep4-b200": {"ep": 4, "peft": True, "gpu": "B200:4", "hardware": "B200"},
+}
 
 
 def require_confirm(confirm):
@@ -51,7 +64,7 @@ def run_dir(run_id):
     return ROOT / run_id
 
 
-def prepare_files(run_id, seed, train_count, eval_count, max_steps):
+def prepare_files(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8"):
     from santa_synthetic import generate_dataset, write_eval_jsonl, write_train_jsonl
 
     directory = run_dir(run_id)
@@ -65,6 +78,9 @@ def prepare_files(run_id, seed, train_count, eval_count, max_steps):
         directory / "eval",
     ):
         path.mkdir(parents=True, exist_ok=True)
+    if variant not in VARIANTS:
+        raise ValueError(f"variant must be one of {sorted(VARIANTS)}")
+    spec = VARIANTS[variant]
     train_rows, eval_rows = generate_dataset(seed, train_count, eval_count)
     train_path = data_dir / "train.jsonl"
     eval_path = data_dir / "eval.jsonl"
@@ -78,16 +94,16 @@ dataset:
 - {train_path}
 conversation_field: prompt
 test_size: 0.01
-expert_parallel_size: 8
+expert_parallel_size: {spec["ep"]}
 fp32_experts: true
 attn_implementation: sdpa
 packing: true
 max_length: 512
 per_device_train_batch_size: 2
 per_device_eval_batch_size: 1
-gradient_accumulation_steps: 4
+gradient_accumulation_steps: {32 // spec["ep"]}
 max_steps: {max_steps}
-learning_rate: 1.0e-05
+learning_rate: {"1.0e-04" if spec["peft"] else "1.0e-05"}
 lr_scheduler_type: cosine
 warmup_steps: 5
 weight_decay: 0.0
@@ -105,8 +121,10 @@ logging_first_step: true
 report_to: none
 remove_unused_columns: false
 dataloader_num_workers: 2
-use_peft: false
-gradient_checkpointing: false
+use_peft: {str(spec["peft"]).lower()}
+{"lora_r: 64\nlora_alpha: 128\nlora_dropout: 0.0\nlora_target_modules:\n- q_proj\n- k_proj\n- v_proj\n- o_proj" if spec["peft"] else ""}
+gradient_checkpointing: {str(spec["peft"]).lower()}
+{"gradient_checkpointing_kwargs:\n  use_reentrant: true" if spec["peft"] else ""}
 train_on_completions_only: true
 assistant_message_template: "<|turn>model\\n"
 pad_token: {pad_token}
@@ -126,6 +144,9 @@ pad_token: {pad_token}
         "config": str(config_path),
         "checkpoint_dir": str(checkpoint_dir),
         "synthetic_only": True,
+        "variant": variant,
+        "hardware": spec["hardware"],
+        "gpu": spec["gpu"],
     }
     (directory / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
@@ -133,17 +154,17 @@ pad_token: {pad_token}
     return directory, config_path, manifest
 
 
-def train_impl(run_id, seed, train_count, eval_count, max_steps):
+def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8"):
     if max_steps < 1 or max_steps > MAX_TRAIN_STEPS:
         raise ValueError(f"max_steps must be between 1 and {MAX_TRAIN_STEPS}.")
     started = time.time()
     directory, config_path, manifest = prepare_files(
-        run_id, seed, train_count, eval_count, max_steps
+        run_id, seed, train_count, eval_count, max_steps, variant
     )
     volume.commit()
     command = [
         "torchrun",
-        "--nproc_per_node=8",
+        f"--nproc_per_node={VARIANTS[variant]['ep']}",
         "scripts/training/sft.py",
         str(config_path),
     ]
@@ -166,61 +187,102 @@ def train_impl(run_id, seed, train_count, eval_count, max_steps):
     return result
 
 
-@app.function(
-    image=image,
-    gpu="B200:8",
-    volumes={"/mnt/halo": volume},
-    secrets=[hf_secret],
-    timeout=45 * 60,
-    retries=0,
-    max_containers=1,
-)
-def smoke_train(confirm: str, run_id: str = "santa-rsi-v1-smoke", seed: int = 42):
-    require_confirm(confirm)
-    return train_impl(run_id, seed, 512, 128, 2)
+def train_function(image, gpu, timeout):
+    return app.function(image=image, gpu=gpu, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=timeout, retries=0, max_containers=1)
 
 
-@app.function(
-    image=image,
-    gpu="B200:8",
-    volumes={"/mnt/halo": volume},
-    secrets=[hf_secret],
-    timeout=2 * 60 * 60,
-    retries=0,
-    max_containers=1,
-)
-def train(
-    confirm: str,
-    run_id: str = "santa-rsi-v1",
-    seed: int = 42,
-    max_steps: int = 120,
-):
+@train_function(blackwell_image, "B200:8", 45 * 60)
+def smoke_full_ep8(confirm: str, run_id: str, seed: int):
     require_confirm(confirm)
-    return train_impl(run_id, seed, 8192, 256, max_steps)
+    return train_impl(run_id, seed, 512, 128, 2, "full-ep8")
+
+
+@train_function(hopper_image, "H200:8", 45 * 60)
+def smoke_full_ep8_h200(confirm: str, run_id: str, seed: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 512, 128, 2, "full-ep8-h200")
+
+
+@train_function(hopper_image, "H200:2", 45 * 60)
+def smoke_lora_ep2(confirm: str, run_id: str, seed: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 512, 128, 2, "lora-ep2")
+
+
+@train_function(blackwell_image, "B200:2", 45 * 60)
+def smoke_lora_ep2_b200(confirm: str, run_id: str, seed: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 512, 128, 2, "lora-ep2-b200")
+
+
+@train_function(hopper_image, "H200:4", 45 * 60)
+def smoke_lora_ep4(confirm: str, run_id: str, seed: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 512, 128, 2, "lora-ep4")
+
+
+@train_function(blackwell_image, "B200:4", 45 * 60)
+def smoke_lora_ep4_b200(confirm: str, run_id: str, seed: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 512, 128, 2, "lora-ep4-b200")
+
+
+@train_function(blackwell_image, "B200:8", 2 * 60 * 60)
+def train_full_ep8(confirm: str, run_id: str, seed: int, max_steps: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 8192, 256, max_steps, "full-ep8")
+
+
+@train_function(hopper_image, "H200:8", 2 * 60 * 60)
+def train_full_ep8_h200(confirm: str, run_id: str, seed: int, max_steps: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 8192, 256, max_steps, "full-ep8-h200")
+
+
+@train_function(hopper_image, "H200:2", 2 * 60 * 60)
+def train_lora_ep2(confirm: str, run_id: str, seed: int, max_steps: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 8192, 256, max_steps, "lora-ep2")
+
+
+@train_function(blackwell_image, "B200:2", 2 * 60 * 60)
+def train_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 8192, 256, max_steps, "lora-ep2-b200")
+
+
+@train_function(hopper_image, "H200:4", 2 * 60 * 60)
+def train_lora_ep4(confirm: str, run_id: str, seed: int, max_steps: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 8192, 256, max_steps, "lora-ep4")
+
+
+@train_function(blackwell_image, "B200:4", 2 * 60 * 60)
+def train_lora_ep4_b200(confirm: str, run_id: str, seed: int, max_steps: int):
+    require_confirm(confirm)
+    return train_impl(run_id, seed, 8192, 256, max_steps, "lora-ep4-b200")
+
+
+SMOKE_FUNCTIONS = {"full-ep8": smoke_full_ep8, "full-ep8-h200": smoke_full_ep8_h200, "lora-ep2": smoke_lora_ep2, "lora-ep2-b200": smoke_lora_ep2_b200, "lora-ep4": smoke_lora_ep4, "lora-ep4-b200": smoke_lora_ep4_b200}
+TRAIN_FUNCTIONS = {"full-ep8": train_full_ep8, "full-ep8-h200": train_full_ep8_h200, "lora-ep2": train_lora_ep2, "lora-ep2-b200": train_lora_ep2_b200, "lora-ep4": train_lora_ep4, "lora-ep4-b200": train_lora_ep4_b200}
 
 
 def latest_checkpoint(run_id):
     checkpoint_dir = run_dir(run_id) / "checkpoint"
+    merged = run_dir(run_id) / "merged"
+    if (merged / "config.json").exists():
+        return merged
     candidates = [
         path
         for path in checkpoint_dir.glob("checkpoint-*")
-        if (path / "config.json").exists()
+        if (path / "config.json").exists() or (path / "adapter_config.json").exists()
     ]
     if not candidates:
-        raise FileNotFoundError(f"No checkpoint with config.json under {checkpoint_dir}")
+        raise FileNotFoundError(f"No full or adapter checkpoint under {checkpoint_dir}")
     return max(candidates, key=lambda path: path.stat().st_mtime)
 
 
-@app.function(
-    image=image,
-    gpu="B200",
-    volumes={"/mnt/halo": volume},
-    secrets=[hf_secret],
-    timeout=60 * 60,
-    retries=0,
-    max_containers=1,
-)
-def evaluate(
+def evaluate_impl(
     confirm: str,
     run_id: str = "santa-rsi-v1",
     seed: int = 42,
@@ -241,16 +303,21 @@ def evaluate(
     resolved_model = MODEL_ID if model_path == "base" else str(latest_checkpoint(run_id))
     if model_path not in {"base", "latest"}:
         resolved_model = model_path
-    tokenizer = AutoTokenizer.from_pretrained(resolved_model)
+    adapter_config = Path(resolved_model) / "adapter_config.json"
+    base_model = MODEL_ID if adapter_config.exists() else resolved_model
+    tokenizer = AutoTokenizer.from_pretrained(resolved_model if (Path(resolved_model) / "tokenizer_config.json").exists() else base_model)
     tokenizer.padding_side = "left"
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
     model = AutoModelForImageTextToText.from_pretrained(
-        resolved_model,
+        base_model,
         dtype=torch.bfloat16,
         attn_implementation="sdpa",
         device_map="auto",
     )
+    if adapter_config.exists():
+        from peft import PeftModel
+        model = PeftModel.from_pretrained(model, resolved_model)
     model.eval()
     records = []
     started = time.time()
@@ -313,6 +380,32 @@ def evaluate(
     return result
 
 
+@app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=60 * 60, retries=0, max_containers=1)
+def evaluate_b200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str):
+    return evaluate_impl(confirm, run_id, seed, eval_n, model_path)
+
+
+@app.function(image=hopper_image, gpu="H200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=60 * 60, retries=0, max_containers=1)
+def evaluate_h200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str):
+    return evaluate_impl(confirm, run_id, seed, eval_n, model_path)
+
+
+@app.function(image=hopper_image, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=2 * 60 * 60, retries=0, max_containers=1)
+def merge_adapter(confirm: str, run_id: str):
+    require_confirm(confirm)
+    directory = run_dir(run_id)
+    checkpoint = latest_checkpoint(run_id)
+    if not (checkpoint / "adapter_config.json").exists():
+        raise ValueError(f"Latest checkpoint is not a LoRA adapter: {checkpoint}")
+    merged = directory / "merged"
+    command = ["python", "scripts/after_training/merge_peft_adapters.py", "--adapter_dir", str(checkpoint), "--output_dir", str(merged), "--streaming", "--base_revision", MODEL_REVISION]
+    subprocess.run(command, cwd="/workspace", check=True)
+    if not (merged / "config.json").exists():
+        raise FileNotFoundError(f"Merged checkpoint has no config.json: {merged}")
+    volume.commit()
+    return {"run_id": run_id, "adapter": str(checkpoint), "merged": str(merged), "status": "complete"}
+
+
 @app.local_entrypoint()
 def main(
     mode: str = "preflight",
@@ -321,6 +414,8 @@ def main(
     seed: int = 42,
     max_steps: int = 120,
     eval_n: int = 128,
+    variant: str = "full-ep8",
+    hardware: str = "B200",
 ):
     if mode == "preflight":
         print(
@@ -331,9 +426,12 @@ def main(
                     "model": MODEL_ID,
                     "volume": VOLUME_NAME,
                     "run_id": run_id,
-                    "smoke": "B200:8, 2 steps, 45 minute timeout",
-                    "train": f"B200:8, {max_steps} steps, 2 hour timeout",
-                    "eval": f"B200, {eval_n} rows, 1 hour timeout",
+                    "variant": variant,
+                    "variants": VARIANTS,
+                    "smoke": f"{VARIANTS[variant]['gpu']}, 2 steps, 45 minute timeout",
+                    "train": f"{VARIANTS[variant]['gpu']}, {max_steps} steps, 2 hour timeout",
+                    "eval": f"{hardware}, {eval_n} rows, 1 hour timeout",
+                    "merge": "CPU streaming merge of latest LoRA adapter",
                     "retries": 0,
                     "max_containers": 1,
                 },
@@ -342,14 +440,21 @@ def main(
         )
         return
     require_confirm(confirm)
+    if variant not in VARIANTS:
+        raise ValueError(f"variant must be one of {sorted(VARIANTS)}")
+    if hardware not in {"B200", "H200"}:
+        raise ValueError("hardware must be B200 or H200")
+    evaluate = evaluate_b200 if hardware == "B200" else evaluate_h200
     if mode == "smoke":
-        result = smoke_train.remote(confirm, f"{run_id}-smoke", seed)
+        result = SMOKE_FUNCTIONS[variant].remote(confirm, f"{run_id}-smoke", seed)
     elif mode == "train":
-        result = train.remote(confirm, run_id, seed, max_steps)
+        result = TRAIN_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-base":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "base")
     elif mode == "eval-trained":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "latest")
+    elif mode == "merge":
+        result = merge_adapter.remote(confirm, run_id)
     else:
-        raise ValueError("mode must be preflight, smoke, train, eval-base, or eval-trained")
+        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, or merge")
     print(json.dumps(result, indent=2))

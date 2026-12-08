@@ -1,0 +1,49 @@
+model_name_or_path: google/gemma-4-26B-A4B-it
+model_revision: 4d7ae4984b7db7de8f8457170b3f1a419ee76d52
+moe_balancing: none
+dataset:
+- REPLACE_WITH_PUBLIC_HF_SANTA_SYNTHETIC_DATASET@train
+conversation_field: prompt
+test_size: 0.01
+expert_parallel_size: 2
+fp32_experts: true
+attn_implementation: sdpa
+packing: true
+max_length: 512
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+max_steps: 120
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 5
+weight_decay: 0.0
+max_grad_norm: 1.0
+seed: 42
+data_seed: 42
+save_strategy: steps
+save_steps: 120
+save_total_limit: 1
+save_only_model: true
+eval_strategy: "no"
+output_dir: checkpoints/gemma4-santa-synthetic-lora-ep2
+logging_steps: 1
+logging_first_step: true
+report_to: none
+remove_unused_columns: false
+dataloader_num_workers: 2
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.0
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+train_on_completions_only: true
+assistant_message_template: "<|turn>model\n"
+pad_token: <pad>
