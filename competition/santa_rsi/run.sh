@@ -9,6 +9,10 @@ run_id="santa-rsi-v1"
 seed="42"
 max_steps="120"
 eval_n="128"
+sample_prompts="512"
+samples_per_prompt="8"
+temperature="0.9"
+curriculum="mixed-hard"
 hardware=""
 confirm=""
 dry_run="0"
@@ -25,6 +29,10 @@ Stages:
   eval-base      Paid base-model evaluation
   eval-trained   Paid trained-checkpoint evaluation
   merge          Paid CPU merge of the latest LoRA adapter
+  sample-rejection Paid verifier rejection sampling from stage 1
+  train-stage2   Paid stage 2 LoRA SFT on rejection + replay data
+  eval-stage2    Paid stage 2 evaluation, same protocol as stage 1
+  merge-stage2   Paid CPU merge of the stage 2 LoRA adapter
 
 Options:
   --variant NAME     full-ep8, full-ep8-h200, lora-ep2, lora-ep2-b200,
@@ -33,6 +41,10 @@ Options:
   --seed N           Seed (default: 42)
   --max-steps N      Train steps, 1-160 (default: 120)
   --eval-n N         Eval rows, 1-256 (default: 128)
+  --sample-prompts N Rejection prompts, 1-1024 (default: 512)
+  --samples-per-prompt N Samples per prompt, 1-8 (default: 8)
+  --temperature N    Sampling temperature, 0.5-1.2 (default: 0.9)
+  --curriculum NAME  standard or mixed-hard (default: mixed-hard)
   --hardware NAME    Eval hardware: H200 or B200
                      (default: derived from --variant)
   --confirm SPEND    Required for every paid stage
@@ -56,7 +68,7 @@ die() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    preflight|smoke|train|eval-base|eval-trained|merge)
+    preflight|smoke|train|eval-base|eval-trained|merge|sample-rejection|train-stage2|eval-stage2|merge-stage2)
       [[ -z "$stage" ]] || die "only one stage may be given"
       stage="$1"
       shift
@@ -89,6 +101,26 @@ while [[ $# -gt 0 ]]; do
     --hardware)
       [[ $# -ge 2 ]] || die "--hardware needs a value"
       hardware="$2"
+      shift 2
+      ;;
+    --sample-prompts)
+      [[ $# -ge 2 ]] || die "--sample-prompts needs a value"
+      sample_prompts="$2"
+      shift 2
+      ;;
+    --samples-per-prompt)
+      [[ $# -ge 2 ]] || die "--samples-per-prompt needs a value"
+      samples_per_prompt="$2"
+      shift 2
+      ;;
+    --temperature)
+      [[ $# -ge 2 ]] || die "--temperature needs a value"
+      temperature="$2"
+      shift 2
+      ;;
+    --curriculum)
+      [[ $# -ge 2 ]] || die "--curriculum needs a value"
+      curriculum="$2"
       shift 2
       ;;
     --confirm)
@@ -152,6 +184,10 @@ command=(
   --eval-n "$eval_n"
   --variant "$variant"
   --hardware "$hardware"
+  --sample-prompts "$sample_prompts"
+  --samples-per-prompt "$samples_per_prompt"
+  --temperature "$temperature"
+  --curriculum "$curriculum"
 )
 
 if [[ "$stage" != "preflight" ]]; then

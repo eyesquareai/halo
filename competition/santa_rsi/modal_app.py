@@ -12,6 +12,12 @@ VOLUME_NAME = "halo-runs"
 ROOT = Path("/mnt/halo/santa-rsi")
 MAX_TRAIN_STEPS = 160
 MAX_EVAL_ROWS = 256
+MAX_SAMPLE_PROMPTS = 1024
+MAX_SAMPLES_PER_PROMPT = 8
+MAX_SAMPLE_GENERATIONS = 4096
+MAX_STAGE2_STEPS = 80
+MIN_REJECTION_SOLVED = 64
+SATURATION_SOLVED_RATE = 0.80
 
 app = modal.App("halo-santa-synthetic-rsi")
 volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True, version=2)
@@ -64,12 +70,12 @@ def run_dir(run_id):
     return ROOT / run_id
 
 
-def prepare_files(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8", smoke=False):
+def prepare_files(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8", smoke=False, train_rows_override=None, model_path=MODEL_ID, checkpoint_subdir="checkpoint", learning_rate=None, stage="stage1"):
     from santa_synthetic import generate_dataset, write_eval_jsonl, write_train_jsonl
 
     directory = run_dir(run_id)
     data_dir = directory / "data"
-    checkpoint_dir = directory / "checkpoint"
+    checkpoint_dir = directory / checkpoint_subdir
     for path in (
         Path("/mnt/halo/hf/datasets"),
         Path("/mnt/halo/tmp"),
@@ -81,8 +87,9 @@ def prepare_files(run_id, seed, train_count, eval_count, max_steps, variant="ful
     if variant not in VARIANTS:
         raise ValueError(f"variant must be one of {sorted(VARIANTS)}")
     spec = VARIANTS[variant]
-    train_rows, eval_rows = generate_dataset(seed, train_count, eval_count)
-    train_path = data_dir / "train.jsonl"
+    generated_train_rows, eval_rows = generate_dataset(seed, train_count, eval_count)
+    train_rows = generated_train_rows if train_rows_override is None else train_rows_override
+    train_path = data_dir / ("train.jsonl" if stage == "stage1" else "stage2-train.jsonl")
     eval_path = data_dir / "eval.jsonl"
     write_train_jsonl(train_rows, train_path)
     write_eval_jsonl(eval_rows, eval_path)
@@ -92,8 +99,10 @@ def prepare_files(run_id, seed, train_count, eval_count, max_steps, variant="ful
     accumulation = 1 if smoke else 32 // spec["ep"]
     warmup_steps = 0 if smoke else 5
     save_strategy = "steps" if not smoke or spec["peft"] else "no"
-    config = f"""model_name_or_path: {MODEL_ID}
-model_revision: {MODEL_REVISION}
+    revision_line = f"model_revision: {MODEL_REVISION}\n" if model_path == MODEL_ID else ""
+    effective_learning_rate = learning_rate or ("1.0e-04" if spec["peft"] else "1.0e-05")
+    config = f"""model_name_or_path: {model_path}
+{revision_line}
 moe_balancing: none
 dataset:
 - {train_path}
@@ -108,7 +117,7 @@ per_device_train_batch_size: {batch_size}
 per_device_eval_batch_size: 1
 gradient_accumulation_steps: {accumulation}
 max_steps: {max_steps}
-learning_rate: {"1.0e-04" if spec["peft"] else "1.0e-05"}
+learning_rate: {effective_learning_rate}
 lr_scheduler_type: cosine
 warmup_steps: {warmup_steps}
 weight_decay: 0.0
@@ -134,14 +143,17 @@ train_on_completions_only: true
 assistant_message_template: "<|turn>model\\n"
 pad_token: {pad_token}
 """
-    config_path = directory / "gemma4-santa-synthetic-sft.yaml"
+    config_path = directory / ("gemma4-santa-synthetic-sft.yaml" if stage == "stage1" else "gemma4-santa-synthetic-stage2.yaml")
     config_path.write_text(config, encoding="utf-8")
     manifest = {
         "run_id": run_id,
         "model": MODEL_ID,
         "model_revision": MODEL_REVISION,
         "seed": seed,
-        "train_rows": train_count,
+        "train_rows": len(train_rows),
+        "stage": stage,
+        "base_checkpoint": model_path,
+        "learning_rate": effective_learning_rate,
         "eval_rows": eval_count,
         "max_steps": max_steps,
         "dataset": str(train_path),
@@ -158,18 +170,21 @@ pad_token: {pad_token}
         "hardware": spec["hardware"],
         "gpu": spec["gpu"],
     }
-    (directory / "manifest.json").write_text(
+    (directory / ("manifest.json" if stage == "stage1" else "stage2-manifest.json")).write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
     return directory, config_path, manifest
 
 
-def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8", smoke=False):
-    if max_steps < 1 or max_steps > MAX_TRAIN_STEPS:
-        raise ValueError(f"max_steps must be between 1 and {MAX_TRAIN_STEPS}.")
+def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8", smoke=False, train_rows_override=None, model_path=MODEL_ID, checkpoint_subdir="checkpoint", learning_rate=None, stage="stage1"):
+    step_cap = MAX_STAGE2_STEPS if stage == "stage2" else MAX_TRAIN_STEPS
+    if max_steps < 1 or max_steps > step_cap:
+        raise ValueError(f"max_steps must be between 1 and {step_cap}.")
     started = time.time()
     directory, config_path, manifest = prepare_files(
-        run_id, seed, train_count, eval_count, max_steps, variant, smoke
+        run_id, seed, train_count, eval_count, max_steps, variant, smoke,
+        train_rows_override=train_rows_override, model_path=model_path,
+        checkpoint_subdir=checkpoint_subdir, learning_rate=learning_rate, stage=stage,
     )
     volume.commit()
     command = [
@@ -178,7 +193,7 @@ def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-e
         "scripts/training/sft.py",
         str(config_path),
     ]
-    (directory / "train-command.json").write_text(
+    (directory / ("train-command.json" if stage == "stage1" else "stage2-train-command.json")).write_text(
         json.dumps({"command": command, "cwd": "/workspace"}, indent=2) + "\n",
         encoding="utf-8",
     )
@@ -190,7 +205,7 @@ def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-e
         "elapsed_seconds": round(time.time() - started, 3),
         "command": command,
     }
-    (directory / "train-result.json").write_text(
+    (directory / ("train-result.json" if stage == "stage1" else "stage2-train-result.json")).write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8"
     )
     volume.commit()
@@ -277,9 +292,9 @@ SMOKE_FUNCTIONS = {"full-ep8": smoke_full_ep8, "full-ep8-h200": smoke_full_ep8_h
 TRAIN_FUNCTIONS = {"full-ep8": train_full_ep8, "full-ep8-h200": train_full_ep8_h200, "lora-ep2": train_lora_ep2, "lora-ep2-b200": train_lora_ep2_b200, "lora-ep4": train_lora_ep4, "lora-ep4-b200": train_lora_ep4_b200}
 
 
-def latest_checkpoint(run_id):
-    checkpoint_dir = run_dir(run_id) / "checkpoint"
-    merged = run_dir(run_id) / "merged"
+def latest_checkpoint(run_id, checkpoint_subdir="checkpoint", merged_name="merged"):
+    checkpoint_dir = run_dir(run_id) / checkpoint_subdir
+    merged = run_dir(run_id) / merged_name
     if (merged / "config.json").exists():
         return merged
     candidates = [
@@ -290,6 +305,173 @@ def latest_checkpoint(run_id):
     if not candidates:
         raise FileNotFoundError(f"No full or adapter checkpoint under {checkpoint_dir}")
     return max(candidates, key=lambda path: path.stat().st_mtime)
+
+def load_model(resolved_model):
+    import torch
+    from transformers import AutoModelForImageTextToText, AutoTokenizer
+
+    adapter_config_path = Path(resolved_model) / "adapter_config.json"
+    base_model = resolved_model
+    if adapter_config_path.exists():
+        adapter_config = json.loads(adapter_config_path.read_text(encoding="utf-8"))
+        declared_base = adapter_config.get("base_model_name_or_path") or MODEL_ID
+        base_model = declared_base if not str(declared_base).startswith("/mnt/") or Path(declared_base).exists() else MODEL_ID
+    tokenizer_source = resolved_model if (Path(resolved_model) / "tokenizer_config.json").exists() else base_model
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_source)
+    tokenizer.padding_side = "left"
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    model = AutoModelForImageTextToText.from_pretrained(
+        base_model,
+        dtype=torch.bfloat16,
+        attn_implementation="sdpa",
+        device_map="auto",
+    )
+    if adapter_config_path.exists():
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(model, resolved_model)
+    model.eval()
+    return model, tokenizer, base_model
+
+
+def sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum):
+    require_confirm(confirm)
+    if sample_prompts < 1 or sample_prompts > MAX_SAMPLE_PROMPTS:
+        raise ValueError(f"sample_prompts must be between 1 and {MAX_SAMPLE_PROMPTS}.")
+    if samples_per_prompt < 1 or samples_per_prompt > MAX_SAMPLES_PER_PROMPT:
+        raise ValueError(f"samples_per_prompt must be between 1 and {MAX_SAMPLES_PER_PROMPT}.")
+    if sample_prompts * samples_per_prompt > MAX_SAMPLE_GENERATIONS:
+        raise ValueError(f"sample_prompts * samples_per_prompt must be at most {MAX_SAMPLE_GENERATIONS}.")
+    if not 0.5 <= temperature <= 1.2:
+        raise ValueError("temperature must be between 0.5 and 1.2.")
+    if curriculum not in {"standard", "mixed-hard"}:
+        raise ValueError("curriculum must be standard or mixed-hard.")
+    directory = run_dir(run_id)
+    stage1_eval_path = directory / "eval" / "trained-seed42.json"
+    if stage1_eval_path.exists():
+        stage1_eval = json.loads(stage1_eval_path.read_text(encoding="utf-8"))
+        if stage1_eval.get("solved_rate", 0) >= SATURATION_SOLVED_RATE:
+            return {"run_id": run_id, "status": "skipped_saturation_gate", "stage1_solved_rate": stage1_eval["solved_rate"], "gate": SATURATION_SOLVED_RATE}
+    import torch
+
+    from santa_synthetic import (
+        build_stage2_rows,
+        generate_curriculum,
+        generate_split,
+        known_identities,
+        select_rejection_rows,
+        write_train_jsonl,
+    )
+
+    started = time.time()
+    torch.manual_seed(seed)
+    resolved_model = str(latest_checkpoint(run_id))
+    model, tokenizer, base_model = load_model(resolved_model)
+    seen = known_identities()
+    prompt_rows = generate_split(seed, sample_prompts, seen)
+    candidates_by_prompt = []
+    for offset in range(0, len(prompt_rows), 4):
+        batch = prompt_rows[offset : offset + 4]
+        prompts = [
+            tokenizer.apply_chat_template(
+                [{"role": "user", "content": row["prompt"]}],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+            for row in batch
+        ]
+        inputs = tokenizer(prompts, return_tensors="pt", padding=True).to(model.device)
+        with torch.no_grad():
+            outputs = model.generate(
+                **inputs,
+                max_new_tokens=96,
+                do_sample=True,
+                temperature=temperature,
+                top_p=0.95,
+                num_return_sequences=samples_per_prompt,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+        prompt_width = inputs["input_ids"].shape[1]
+        texts = [tokenizer.decode(output[prompt_width:], skip_special_tokens=True) for output in outputs]
+        for index in range(len(batch)):
+            candidates_by_prompt.append(texts[index * samples_per_prompt : (index + 1) * samples_per_prompt])
+    selected = select_rejection_rows(prompt_rows, candidates_by_prompt)
+    selected_identities = {row["identity"] for row in selected}
+    unsolved_gold = [row for row in prompt_rows if row["identity"] not in selected_identities]
+    replay_needed = 2 * len(selected)
+    hard_replay = unsolved_gold[: replay_needed // 2]
+    fresh_needed = replay_needed - len(hard_replay)
+    hard_fraction = 0.3 if curriculum == "mixed-hard" else 0.0
+    fresh_replay = generate_curriculum(seed + 777, fresh_needed, seen, hard_fraction=hard_fraction) if fresh_needed else []
+    replay_rows = hard_replay + fresh_replay
+    stage2_rows = build_stage2_rows(selected, replay_rows, seed)
+    data_dir = directory / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    write_train_jsonl(stage2_rows, data_dir / "stage2-train.jsonl")
+    with (data_dir / "rejection-selected.jsonl").open("w", encoding="utf-8") as handle:
+        for row in selected:
+            handle.write(json.dumps(row) + "\n")
+    with (data_dir / "rejection-candidates.jsonl").open("w", encoding="utf-8") as handle:
+        for row, candidates in zip(prompt_rows, candidates_by_prompt):
+            handle.write(json.dumps({"identity": row["identity"], "candidates": candidates}) + "\n")
+    status = "ready_for_stage2" if len(selected) >= MIN_REJECTION_SOLVED else "insufficient_rejection_do_not_train"
+    result = {
+        "run_id": run_id,
+        "status": status,
+        "stage": "rejection_sampling",
+        "source_checkpoint": resolved_model,
+        "base_model": base_model,
+        "seed": seed,
+        "sample_prompts": sample_prompts,
+        "samples_per_prompt": samples_per_prompt,
+        "generations": sample_prompts * samples_per_prompt,
+        "temperature": temperature,
+        "curriculum": curriculum,
+        "unique_solved_prompts": len(selected),
+        "pass_at_k_rate": len(selected) / sample_prompts if sample_prompts else 0,
+        "replay_rows": len(replay_rows),
+        "stage2_rows": len(stage2_rows),
+        "min_rejection_solved": MIN_REJECTION_SOLVED,
+        "saturation_gate": SATURATION_SOLVED_RATE,
+        "elapsed_seconds": round(time.time() - started, 3),
+    }
+    (directory / "rejection-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    volume.commit()
+    return result
+
+
+def train_stage2_impl(confirm, run_id, seed, max_steps, variant):
+    require_confirm(confirm)
+    if seed != 42:
+        raise ValueError("train-stage2 seed must be 42 to keep the stage1 data/eval protocol.")
+    if variant not in VARIANTS or not VARIANTS[variant]["peft"]:
+        raise ValueError("train-stage2 requires a LoRA variant.")
+    directory = run_dir(run_id)
+    merged = directory / "merged"
+    if not (merged / "config.json").exists():
+        raise FileNotFoundError("Stage2 requires the merged stage1 model; run --mode merge first.")
+    rejection_path = directory / "rejection-result.json"
+    if not rejection_path.exists():
+        raise FileNotFoundError("Stage2 requires rejection sampling first; run --mode sample-rejection.")
+    rejection = json.loads(rejection_path.read_text(encoding="utf-8"))
+    if rejection.get("status") != "ready_for_stage2":
+        raise ValueError(f"Rejection gate not passed: {rejection.get('status')}")
+    dataset_path = directory / "data" / "stage2-train.jsonl"
+    rows = []
+    for line in dataset_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        messages = json.loads(line)["prompt"]
+        rows.append({"prompt": messages[0]["content"], "answer": messages[1]["content"]})
+    if not rows:
+        raise ValueError("Stage2 dataset is empty.")
+    return train_impl(
+        run_id, 42, 8192, 256, max_steps, variant,
+        train_rows_override=rows, model_path=str(merged),
+        checkpoint_subdir="checkpoint-stage2", learning_rate="5.0e-05", stage="stage2",
+    )
+
 
 
 def evaluate_impl(
@@ -303,32 +485,21 @@ def evaluate_impl(
     if eval_n < 1 or eval_n > MAX_EVAL_ROWS:
         raise ValueError(f"eval_n must be between 1 and {MAX_EVAL_ROWS}.")
     import torch
-    from transformers import AutoModelForImageTextToText, AutoTokenizer
 
     from santa_synthetic import generate_dataset, verify_answer
 
     directory = run_dir(run_id)
     _, eval_rows = generate_dataset(seed, 8192, max(eval_n, 256))
     eval_rows = eval_rows[:eval_n]
-    resolved_model = MODEL_ID if model_path == "base" else str(latest_checkpoint(run_id))
-    if model_path not in {"base", "latest"}:
+    if model_path == "base":
+        resolved_model = MODEL_ID
+    elif model_path == "latest":
+        resolved_model = str(latest_checkpoint(run_id))
+    elif model_path == "stage2":
+        resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage2", "merged-stage2"))
+    else:
         resolved_model = model_path
-    adapter_config = Path(resolved_model) / "adapter_config.json"
-    base_model = MODEL_ID if adapter_config.exists() else resolved_model
-    tokenizer = AutoTokenizer.from_pretrained(resolved_model if (Path(resolved_model) / "tokenizer_config.json").exists() else base_model)
-    tokenizer.padding_side = "left"
-    if tokenizer.pad_token is None:
-        tokenizer.pad_token = tokenizer.eos_token
-    model = AutoModelForImageTextToText.from_pretrained(
-        base_model,
-        dtype=torch.bfloat16,
-        attn_implementation="sdpa",
-        device_map="auto",
-    )
-    if adapter_config.exists():
-        from peft import PeftModel
-        model = PeftModel.from_pretrained(model, resolved_model)
-    model.eval()
+    model, tokenizer, base_model = load_model(resolved_model)
     records = []
     started = time.time()
     for offset in range(0, len(eval_rows), 8):
@@ -362,7 +533,7 @@ def evaluate_impl(
                     "exact": text.strip() == row["answer"].strip(),
                 }
             )
-    label = "base" if model_path == "base" else "trained"
+    label = model_path if model_path in {"base", "stage2"} else "trained"
     result = {
         "run_id": run_id,
         "label": label,
@@ -390,6 +561,38 @@ def evaluate_impl(
     return result
 
 
+@app.function(image=hopper_image, gpu="H200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=90 * 60, retries=0, max_containers=1)
+def sample_rejection_h200(confirm: str, run_id: str, seed: int, sample_prompts: int, samples_per_prompt: int, temperature: float, curriculum: str):
+    return sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
+
+
+@app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=90 * 60, retries=0, max_containers=1)
+def sample_rejection_b200(confirm: str, run_id: str, seed: int, sample_prompts: int, samples_per_prompt: int, temperature: float, curriculum: str):
+    return sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
+
+
+@train_function(hopper_image, "H200:2", 2 * 60 * 60)
+def train_stage2_lora_ep2(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_stage2_impl(confirm, run_id, seed, max_steps, "lora-ep2")
+
+
+@train_function(blackwell_image, "B200:2", 2 * 60 * 60)
+def train_stage2_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_stage2_impl(confirm, run_id, seed, max_steps, "lora-ep2-b200")
+
+
+@train_function(hopper_image, "H200:4", 2 * 60 * 60)
+def train_stage2_lora_ep4(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_stage2_impl(confirm, run_id, seed, max_steps, "lora-ep4")
+
+
+@train_function(blackwell_image, "B200:4", 2 * 60 * 60)
+def train_stage2_lora_ep4_b200(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_stage2_impl(confirm, run_id, seed, max_steps, "lora-ep4-b200")
+
+
+TRAIN_STAGE2_FUNCTIONS = {"lora-ep2": train_stage2_lora_ep2, "lora-ep2-b200": train_stage2_lora_ep2_b200, "lora-ep4": train_stage2_lora_ep4, "lora-ep4-b200": train_stage2_lora_ep4_b200}
+
 @app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=60 * 60, retries=0, max_containers=1)
 def evaluate_b200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str):
     return evaluate_impl(confirm, run_id, seed, eval_n, model_path)
@@ -401,13 +604,13 @@ def evaluate_h200(confirm: str, run_id: str, seed: int, eval_n: int, model_path:
 
 
 @app.function(image=hopper_image, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=2 * 60 * 60, retries=0, max_containers=1)
-def merge_adapter(confirm: str, run_id: str):
+def merge_adapter(confirm: str, run_id: str, checkpoint_subdir: str = "checkpoint", merged_name: str = "merged"):
     require_confirm(confirm)
     directory = run_dir(run_id)
-    checkpoint = latest_checkpoint(run_id)
+    checkpoint = latest_checkpoint(run_id, checkpoint_subdir, merged_name)
     if not (checkpoint / "adapter_config.json").exists():
         raise ValueError(f"Latest checkpoint is not a LoRA adapter: {checkpoint}")
-    merged = directory / "merged"
+    merged = directory / merged_name
     command = ["python", "scripts/after_training/merge_peft_adapters.py", "--adapter_dir", str(checkpoint), "--output_dir", str(merged), "--streaming", "--base_revision", MODEL_REVISION]
     subprocess.run(command, cwd="/workspace", check=True)
     if not (merged / "config.json").exists():
@@ -426,6 +629,10 @@ def main(
     eval_n: int = 128,
     variant: str = "full-ep8",
     hardware: str = "B200",
+    sample_prompts: int = 512,
+    samples_per_prompt: int = 8,
+    temperature: float = 0.9,
+    curriculum: str = "mixed-hard",
 ):
     if mode == "preflight":
         print(
@@ -442,6 +649,9 @@ def main(
                     "train": f"{VARIANTS[variant]['gpu']}, {max_steps} steps, 2 hour timeout",
                     "eval": f"{hardware}, {eval_n} rows, 1 hour timeout",
                     "merge": "CPU streaming merge of latest LoRA adapter",
+                    "sample_rejection": f"1x {hardware}, {sample_prompts} fresh prompts x {samples_per_prompt} samples at temperature {temperature}, verifier-filtered, curriculum {curriculum}, 90 minute timeout, saturation gate {SATURATION_SOLVED_RATE}, minimum {MIN_REJECTION_SOLVED} unique solved prompts",
+                    "train_stage2": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, rejection rows x2 plus equal gold replay, LR 5e-05, at most {MAX_STAGE2_STEPS} steps, requires merged stage1 and ready rejection gate",
+                    "eval_stage2": f"1x {hardware}, {eval_n} rows, same greedy protocol as eval-trained",
                     "retries": 0,
                     "max_containers": 1,
                 },
@@ -463,8 +673,19 @@ def main(
         result = evaluate.remote(confirm, run_id, seed, eval_n, "base")
     elif mode == "eval-trained":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "latest")
+    elif mode == "sample-rejection":
+        sampler = sample_rejection_b200 if hardware == "B200" else sample_rejection_h200
+        result = sampler.remote(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
+    elif mode == "train-stage2":
+        if variant not in TRAIN_STAGE2_FUNCTIONS:
+            raise ValueError("train-stage2 requires a LoRA variant")
+        result = TRAIN_STAGE2_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
+    elif mode == "eval-stage2":
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage2")
     elif mode == "merge":
         result = merge_adapter.remote(confirm, run_id)
+    elif mode == "merge-stage2":
+        result = merge_adapter.remote(confirm, run_id, "checkpoint-stage2", "merged-stage2")
     else:
-        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, or merge")
+        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, sample-rejection, train-stage2, eval-stage2, merge, or merge-stage2")
     print(json.dumps(result, indent=2))

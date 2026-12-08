@@ -20,17 +20,17 @@ def apply_op(left, op, right):
     return left // right
 
 
-def make_puzzle(rng):
-    starts = [rng.randint(2, 20) for _ in range(3)]
+def make_puzzle(rng, step_count=6, target_count=3, start_count=3, max_value=5000):
+    starts = [rng.randint(2, 20) for _ in range(start_count)]
     registers = list(starts)
     steps = []
-    for step_index in range(6):
+    for step_index in range(step_count):
         for _ in range(200):
             left_index = rng.randrange(len(registers))
             right_index = rng.randrange(len(registers))
             op = rng.choices(["+", "-", "*", "/"], weights=[3, 2, 3, 1])[0]
             value = apply_op(registers[left_index], op, registers[right_index])
-            if value is None or value <= 1 or value > 5000:
+            if value is None or value <= 1 or value > max_value:
                 continue
             if value in registers:
                 continue
@@ -43,13 +43,18 @@ def make_puzzle(rng):
             break
         else:
             return None
-    targets = [registers[5], registers[7], registers[8]]
-    if len(set(targets)) != 3:
+    if (step_count, target_count, start_count) == (6, 3, 3):
+        targets = [registers[5], registers[7], registers[8]]
+    else:
+        targets = registers[-target_count:]
+    if len(set(targets)) != target_count:
         return None
+    starts_text = ", ".join(f"R{index}={value}" for index, value in enumerate(starts))
+    targets_text = ", ".join(str(value) for value in targets)
     prompt = (
         "Solve this synthetic register puzzle. "
-        f"Starts: R0={starts[0]}, R1={starts[1]}, R2={starts[2]}. "
-        f"Targets: {targets[0]}, {targets[1]}, {targets[2]}. "
+        f"Starts: {starts_text}. "
+        f"Targets: {targets_text}. "
         "Use at most 8 steps. Each step must use existing registers and "
         "one of + - * /. Division must be exact. "
         "Reply only with lines in this form: "
@@ -139,3 +144,60 @@ def verify_answer(starts, targets, text):
         registers[dest] = value
     values = set(registers.values())
     return all(target in values for target in targets)
+
+
+def generate_curriculum(seed, count, seen, hard_fraction=0.3):
+    if not 0 <= hard_fraction <= 1:
+        raise ValueError("hard_fraction must be between 0 and 1")
+    rng = random.Random(seed)
+    rows = []
+    while len(rows) < count:
+        hard = rng.random() < hard_fraction
+        puzzle = (
+            make_puzzle(rng, step_count=7, target_count=4, start_count=4, max_value=10000)
+            if hard
+            else make_puzzle(rng)
+        )
+        if puzzle is None or puzzle["identity"] in seen:
+            continue
+        seen.add(puzzle["identity"])
+        puzzle["curriculum"] = "hard" if hard else "standard"
+        rows.append(puzzle)
+    return rows
+
+
+def known_identities(train_seed=42, train_count=8192, eval_seeds=(42, 43, 44), eval_count=256):
+    train_rows, _ = generate_dataset(train_seed, train_count, eval_count)
+    seen = {row["identity"] for row in train_rows}
+    for seed in eval_seeds:
+        _, eval_rows = generate_dataset(seed, train_count, eval_count)
+        seen.update(row["identity"] for row in eval_rows)
+    return seen
+
+
+def select_rejection_rows(prompt_rows, candidates_by_prompt):
+    if len(prompt_rows) != len(candidates_by_prompt):
+        raise ValueError("prompt_rows and candidates_by_prompt must have the same length")
+    selected = []
+    for row, candidates in zip(prompt_rows, candidates_by_prompt):
+        solved = []
+        seen_answers = set()
+        for candidate in candidates:
+            answer = candidate.strip()
+            if answer in seen_answers:
+                continue
+            seen_answers.add(answer)
+            if verify_answer(row["starts"], row["targets"], answer):
+                solved.append(answer)
+        if not solved:
+            continue
+        answer = min(solved, key=lambda text: (len(text.splitlines()), text))
+        selected.append({**row, "answer": answer, "source": "verifier_rejection"})
+    return selected
+
+
+def build_stage2_rows(selected_rows, replay_rows, seed):
+    replay = [{**row, "source": row.get("source", "gold_replay")} for row in replay_rows[: 2 * len(selected_rows)]]
+    rows = [dict(row) for row in selected_rows] * 2 + replay
+    random.Random(seed).shuffle(rows)
+    return rows

@@ -20,6 +20,11 @@ modal run modal_app.py --mode train --confirm SPEND --run-id santa-rsi-v1 --seed
 modal run modal_app.py --mode eval-base --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
 modal run modal_app.py --mode eval-trained --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
 modal run modal_app.py --mode merge --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode sample-rejection --confirm SPEND --run-id santa-rsi-v1 --seed 20261208 --sample-prompts 512 --samples-per-prompt 8 --temperature 0.9 --curriculum mixed-hard --hardware H200
+modal run modal_app.py --mode train-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 24 --variant lora-ep2
+modal run modal_app.py --mode eval-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
 ```
 
 Run them one stage at a time in this order: preflight, then smoke, and only train after smoke completes. If `modal secret list` shows no `huggingface-secret`, create it once as in section 2 before smoke. `set MODAL_IMAGE_BUILDER_VERSION=2025.06` applies only to the current cmd window, so repeat it after reopening cmd. The defaults above are run ID `santa-rsi-v1`, seed 42, variant `lora-ep2` (`H200:2`), 120 train steps, and 128 eval rows on one `H200`. Every paid stage needs `--confirm SPEND`; preflight starts no paid GPU run.
@@ -95,3 +100,33 @@ The full checkpoint remains on the Modal Volume. Download it only when needed be
 ## Stop rule
 
 If smoke fails, do not start the full train. Send back the Modal error text and the last 100 log lines, with tokens removed.
+
+## 8. Stage 2 verifier rejection sampling (optional improvement)
+
+Run this only after stage 1 train, merge, and the 3-seed eval. The current checkpoint-120 solved rate is 15.63%, far below the 80% saturation gate in code, so rejection sampling is not skipped. If a future stage 1 checkpoint reaches at least 80% solved on seed 42, `sample-rejection` returns `skipped_saturation_gate` before loading the model.
+
+Windows cmd sequence:
+
+```bat
+git pull origin work
+cd competition\santa_rsi
+set MODAL_IMAGE_BUILDER_VERSION=2025.06
+modal run modal_app.py --mode preflight --variant lora-ep2 --hardware H200
+modal run modal_app.py --mode merge --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode sample-rejection --confirm SPEND --run-id santa-rsi-v1 --seed 20261208 --sample-prompts 512 --samples-per-prompt 8 --temperature 0.9 --curriculum mixed-hard --hardware H200
+```
+
+Skip the merge command if it already completed for `santa-rsi-v1`. Sampling uses 512 fresh standard prompts identity-disjoint from stage 1 train and seeds 42/43/44 eval, 8 samples per prompt at temperature 0.9 on one H200. The exact verifier keeps the shortest solved answer per prompt. Stage 2 data is each selected self-trajectory twice plus an equal total amount of gold replay: half replay is gold answers for unsolved sampled prompts, half is fresh replay with 30% harder 4-start/4-target/7-step puzzles under `mixed-hard` (use `--curriculum standard` for no harder replay).
+
+Check the sampling result before training. Train only if `status` is `ready_for_stage2` (at least 64 unique solved prompts); if it is `insufficient_rejection_do_not_train`, stop and report `unique_solved_prompts` and `pass_at_k_rate` instead of spending on stage 2.
+
+```bat
+modal run modal_app.py --mode train-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 24 --variant lora-ep2
+modal run modal_app.py --mode eval-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+```
+
+Stage 2 trains a fresh LoRA adapter on the merged stage 1 model at LR 5e-05 on `H200:2`; it does not overwrite checkpoint-120. Eval-stage2 uses the same greedy protocol, prompts, row count, and verifier as stage 1. Compare stage 2 against base 6/384 and stage 1 60/384; keep stage 1 as the submission checkpoint unless stage 2 wins on the same 3 seeds. Optional CPU merge for packaging: `modal run modal_app.py --mode merge-stage2 --confirm SPEND --run-id santa-rsi-v1`.
+
+Cost guards: sampling is capped at 1024 prompts, 8 samples per prompt, and 4096 total generations, one GPU, 90-minute timeout, no retries, one container. Stage 2 train is capped at 80 steps in code (24 recommended), 2-hour timeout, no retries, one container. Every paid stage requires `--confirm SPEND`.

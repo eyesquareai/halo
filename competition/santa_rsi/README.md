@@ -2,7 +2,7 @@
 
 Capability: exact-verifier arithmetic program synthesis on synthetic register puzzles inspired by Santa 2026 rules. No scored/practice competition puzzles, frontier programs, or public participant code are used.
 
-Pipeline run for checkpoint-120: synthetic trajectory SFT -> held-out greedy eval with exact verifier. No rejection-sampling stage was run.
+Pipeline run for checkpoint-120: synthetic trajectory SFT -> held-out greedy eval with exact verifier. An optional stage 2 is implemented but not yet run: verifier rejection sampling on fresh identity-disjoint prompts -> shortest solved self-trajectory per prompt, duplicated, plus equal gold replay (half unsolved-prompt gold, half fresh replay with optional 30% harder curriculum) -> LoRA SFT on the merged stage 1 model at LR 5e-05 -> same 3-seed greedy eval. Code gates skip rejection at or above 80% stage 1 solved rate and refuse stage 2 training below 64 unique solved prompts.
 
 Data: generator creates disjoint train/val/test identities by seed; eval puzzles are fresh and never trained on. Publish generator, configs, dataset card and model only after participant approval.
 
