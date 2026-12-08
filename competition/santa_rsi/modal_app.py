@@ -64,7 +64,7 @@ def run_dir(run_id):
     return ROOT / run_id
 
 
-def prepare_files(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8"):
+def prepare_files(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8", smoke=False):
     from santa_synthetic import generate_dataset, write_eval_jsonl, write_train_jsonl
 
     directory = run_dir(run_id)
@@ -87,6 +87,11 @@ def prepare_files(run_id, seed, train_count, eval_count, max_steps, variant="ful
     write_train_jsonl(train_rows, train_path)
     write_eval_jsonl(eval_rows, eval_path)
     pad_token = "<" + "pad>"
+    max_length = 256 if smoke else 512
+    batch_size = 1 if smoke else 2
+    accumulation = 1 if smoke else 32 // spec["ep"]
+    warmup_steps = 0 if smoke else 5
+    save_strategy = "steps" if not smoke or spec["peft"] else "no"
     config = f"""model_name_or_path: {MODEL_ID}
 model_revision: {MODEL_REVISION}
 moe_balancing: none
@@ -98,19 +103,19 @@ expert_parallel_size: {spec["ep"]}
 fp32_experts: true
 attn_implementation: sdpa
 packing: true
-max_length: 512
-per_device_train_batch_size: 2
+max_length: {max_length}
+per_device_train_batch_size: {batch_size}
 per_device_eval_batch_size: 1
-gradient_accumulation_steps: {32 // spec["ep"]}
+gradient_accumulation_steps: {accumulation}
 max_steps: {max_steps}
 learning_rate: {"1.0e-04" if spec["peft"] else "1.0e-05"}
 lr_scheduler_type: cosine
-warmup_steps: 5
+warmup_steps: {warmup_steps}
 weight_decay: 0.0
 max_grad_norm: 1.0
 seed: {seed}
 data_seed: {seed}
-save_strategy: steps
+save_strategy: {save_strategy}
 save_steps: {max_steps}
 save_total_limit: 1
 save_only_model: true
@@ -120,7 +125,7 @@ logging_steps: 1
 logging_first_step: true
 report_to: none
 remove_unused_columns: false
-dataloader_num_workers: 2
+dataloader_num_workers: {0 if smoke else 2}
 use_peft: {str(spec["peft"]).lower()}
 {"lora_r: 64\nlora_alpha: 128\nlora_dropout: 0.0\nlora_target_modules:\n- q_proj\n- k_proj\n- v_proj\n- o_proj" if spec["peft"] else ""}
 gradient_checkpointing: {str(spec["peft"]).lower()}
@@ -145,6 +150,11 @@ pad_token: {pad_token}
         "checkpoint_dir": str(checkpoint_dir),
         "synthetic_only": True,
         "variant": variant,
+        "smoke": smoke,
+        "max_length": max_length,
+        "per_device_train_batch_size": batch_size,
+        "gradient_accumulation_steps": accumulation,
+        "save_strategy": save_strategy,
         "hardware": spec["hardware"],
         "gpu": spec["gpu"],
     }
@@ -154,12 +164,12 @@ pad_token: {pad_token}
     return directory, config_path, manifest
 
 
-def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8"):
+def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8", smoke=False):
     if max_steps < 1 or max_steps > MAX_TRAIN_STEPS:
         raise ValueError(f"max_steps must be between 1 and {MAX_TRAIN_STEPS}.")
     started = time.time()
     directory, config_path, manifest = prepare_files(
-        run_id, seed, train_count, eval_count, max_steps, variant
+        run_id, seed, train_count, eval_count, max_steps, variant, smoke
     )
     volume.commit()
     command = [
@@ -194,37 +204,37 @@ def train_function(image, gpu, timeout):
 @train_function(blackwell_image, "B200:8", 45 * 60)
 def smoke_full_ep8(confirm: str, run_id: str, seed: int):
     require_confirm(confirm)
-    return train_impl(run_id, seed, 512, 128, 2, "full-ep8")
+    return train_impl(run_id, seed, 64, 16, 1, "full-ep8", smoke=True)
 
 
 @train_function(hopper_image, "H200:8", 45 * 60)
 def smoke_full_ep8_h200(confirm: str, run_id: str, seed: int):
     require_confirm(confirm)
-    return train_impl(run_id, seed, 512, 128, 2, "full-ep8-h200")
+    return train_impl(run_id, seed, 64, 16, 1, "full-ep8-h200", smoke=True)
 
 
 @train_function(hopper_image, "H200:2", 45 * 60)
 def smoke_lora_ep2(confirm: str, run_id: str, seed: int):
     require_confirm(confirm)
-    return train_impl(run_id, seed, 512, 128, 2, "lora-ep2")
+    return train_impl(run_id, seed, 64, 16, 1, "lora-ep2", smoke=True)
 
 
 @train_function(blackwell_image, "B200:2", 45 * 60)
 def smoke_lora_ep2_b200(confirm: str, run_id: str, seed: int):
     require_confirm(confirm)
-    return train_impl(run_id, seed, 512, 128, 2, "lora-ep2-b200")
+    return train_impl(run_id, seed, 64, 16, 1, "lora-ep2-b200", smoke=True)
 
 
 @train_function(hopper_image, "H200:4", 45 * 60)
 def smoke_lora_ep4(confirm: str, run_id: str, seed: int):
     require_confirm(confirm)
-    return train_impl(run_id, seed, 512, 128, 2, "lora-ep4")
+    return train_impl(run_id, seed, 64, 16, 1, "lora-ep4", smoke=True)
 
 
 @train_function(blackwell_image, "B200:4", 45 * 60)
 def smoke_lora_ep4_b200(confirm: str, run_id: str, seed: int):
     require_confirm(confirm)
-    return train_impl(run_id, seed, 512, 128, 2, "lora-ep4-b200")
+    return train_impl(run_id, seed, 64, 16, 1, "lora-ep4-b200", smoke=True)
 
 
 @train_function(blackwell_image, "B200:8", 2 * 60 * 60)
@@ -428,7 +438,7 @@ def main(
                     "run_id": run_id,
                     "variant": variant,
                     "variants": VARIANTS,
-                    "smoke": f"{VARIANTS[variant]['gpu']}, 2 steps, 45 minute timeout",
+                    "smoke": f"{VARIANTS[variant]['gpu']}, 1 optimizer step, batch 1, accumulation 1, max_length 256, 45 minute timeout",
                     "train": f"{VARIANTS[variant]['gpu']}, {max_steps} steps, 2 hour timeout",
                     "eval": f"{hardware}, {eval_n} rows, 1 hour timeout",
                     "merge": "CPU streaming merge of latest LoRA adapter",

@@ -31,7 +31,7 @@ Skip the create command if `huggingface-secret` already exists.
 MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run modal_app.py --mode smoke --confirm SPEND --run-id santa-rsi-v1 --seed 42 --variant lora-ep2
 ```
 
-Variants: `full-ep8` (`B200:8`), `full-ep8-h200` (`H200:8`), `lora-ep2` (`H200:2`), `lora-ep2-b200` (`B200:2`), `lora-ep4` (`H200:4`), `lora-ep4-b200` (`B200:4`). LoRA is attention-only r64/alpha128 at LR 1e-4; gradient accumulation keeps the same packed global batch as full EP8. Cost guard: 2 training steps, 45-minute timeout, no retries, one container. The first run also pulls the Halo image and model, so it can use much of the timeout before training starts.
+Variants: `full-ep8` (`B200:8`), `full-ep8-h200` (`H200:8`), `lora-ep2` (`H200:2`), `lora-ep2-b200` (`B200:2`), `lora-ep4` (`H200:4`), `lora-ep4-b200` (`B200:4`). LoRA is attention-only r64/alpha128 at LR 1e-4; gradient accumulation keeps the same packed global batch as full EP8. Smoke overrides only the smoke config: 1 optimizer step, per-device batch 1, gradient accumulation 1, max_length 256, 64 train rows, and no warmup. LoRA smoke still saves its small adapter to verify the save path; full-model smoke skips the large checkpoint save. The train recipe is unchanged. Cost guard: 45-minute timeout, no retries, one container. The first run also pulls the Halo image and model, so it can use much of the timeout before training starts.
 
 ## 4. Train
 
