@@ -2,7 +2,7 @@
 
 Capability: exact-verifier arithmetic program synthesis on synthetic register puzzles inspired by Santa 2026 rules. No scored/practice competition puzzles, frontier programs, or public participant code are used.
 
-Pipeline: synthetic trajectory SFT -> sample fresh synthetic puzzles -> exact verifier rejection selection -> next-generation SFT with gold replay -> held-out greedy eval. Saturation gate: skip rejection generation if SFT solved rate is near ceiling or rejection does not beat SFT on validation.
+Pipeline run for checkpoint-120: synthetic trajectory SFT -> held-out greedy eval with exact verifier. No rejection-sampling stage was run.
 
 Data: generator creates disjoint train/val/test identities by seed; eval puzzles are fresh and never trained on. Publish generator, configs, dataset card and model only after participant approval.
 
@@ -33,3 +33,18 @@ Defaults are `--variant lora-ep2` (`H200:2` for smoke/train, one `H200` for eval
 ```
 
 Use `./run.sh --help` for all options and append `--dry-run` to any stage to print the exact Modal command without running it or spending credit. `merge` is only needed for a LoRA adapter checkpoint; eval can load the adapter directly.
+
+## Results
+
+Seeds 42/43/44, 128 held-out puzzles each: base solved 6/384, trained solved 60/384. See `results.json` and `WRITEUP.md`.
+
+## Hugging Face packaging
+
+After merge, download the merged model from the Modal volume, then upload model and dataset only on participant approval:
+
+```bat
+modal volume get halo-runs /santa-rsi/santa-rsi-v1/merged .\merged
+python upload_hf.py --model-dir .\merged --model-repo <user>/<model> --dataset-repo <user>/<dataset>
+```
+
+Uploads are private by default. Add `--public` only for the final submission, then fill `finetune.checkpoint` and `finetune.dataset` in `competition/submission.yaml`.

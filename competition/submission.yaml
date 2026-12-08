@@ -31,10 +31,10 @@ track: "ft-gemma"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Verifier rejection-sampling SFT for synthetic register program synthesis"
+title: "Trajectory SFT for synthetic register program synthesis"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "Synthetic trajectory SFT plus exact-verifier rejection SFT; no Santa scored/practice puzzles or frontier programs used."
+description: "LoRA trajectory SFT on synthetic register puzzles with exact-verifier held-out eval; no Santa scored/practice puzzles or frontier programs used. No rejection-sampling stage was run for this checkpoint."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,11 +54,11 @@ base_commit: "2e91de0e3aab1387d608845ecc3ec119c7924775"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "python competition/santa_rsi/eval.py --model <model> --seed <seed> --eval-n 128"
+  config: "competition/santa_rsi/gemma4-sft-lora-ep2.yaml"
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"
+  minutes: 3
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,18 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "held-out solved rate"
+  unit: "fraction"
+  baseline: 0.015625
+  value: 0.15625
+  repeats: 3
+  seed: 42
+  conditions: "Seeds 42, 43, 44; 128 held-out synthetic puzzles per seed; greedy decoding; exact verifier; base 6/384, trained 60/384; eval on 1x H200"
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points: [{label: "seed 42, 128 puzzles", baseline: 0.0234375, value: 0.171875}, {label: "seed 43, 128 puzzles", baseline: 0.015625, value: 0.125}, {label: "seed 44, 128 puzzles", baseline: 0.0078125, value: 0.171875}]
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -104,13 +104,13 @@ optimization:
 finetune:
   checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: "competition/santa_rsi/gemma4-sft.yaml"            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
+  recipe: "competition/santa_rsi/gemma4-sft-lora-ep2.yaml"
+  command: "modal run modal_app.py --mode train --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 120 --variant lora-ep2"
   dataset: ""           # where your FULL training dataset is, on HuggingFace
   dataset_code: "competition/santa_rsi/generate.py"      # path of the code that generated it
   generated_with: []    # models that generated the data, each as "<service>: <model>"
   eval_command: "python competition/santa_rsi/eval.py --model <model> --seed <seed>"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  eval_data: "Generated by competition/santa_rsi/eval.py; held-out identities disjoint from seed-42 training set"
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -155,10 +155,10 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
+artifacts: ["competition/santa_rsi/results.json"]
 agents: [{name: "Muse", model: "Muse Spark"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+notes: "Checkpoint, dataset, writeup, X post and public fork not yet published. Modal was used for training/eval; entering the Modal partner track is pending participant decision, so partner_tracks is empty."
+limitations: "Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains; no rejection-sampling stage, general regression check, or real Santa leaderboard claim."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
