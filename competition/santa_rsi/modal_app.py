@@ -629,10 +629,10 @@ def main(
     eval_n: int = 128,
     variant: str = "full-ep8",
     hardware: str = "B200",
-    sample_prompts: int = 512,
-    samples_per_prompt: int = 8,
-    temperature: float = 0.9,
-    curriculum: str = "mixed-hard",
+    sample_prompts: int = 1024,
+    samples_per_prompt: int = 4,
+    temperature: float = 0.7,
+    curriculum: str = "standard",
 ):
     if mode == "preflight":
         print(

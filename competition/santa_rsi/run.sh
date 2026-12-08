@@ -9,10 +9,10 @@ run_id="santa-rsi-v1"
 seed="42"
 max_steps="120"
 eval_n="128"
-sample_prompts="512"
-samples_per_prompt="8"
-temperature="0.9"
-curriculum="mixed-hard"
+sample_prompts="1024"
+samples_per_prompt="4"
+temperature="0.7"
+curriculum="standard"
 hardware=""
 confirm=""
 dry_run="0"
@@ -41,10 +41,10 @@ Options:
   --seed N           Seed (default: 42)
   --max-steps N      Train steps, 1-160 (default: 120)
   --eval-n N         Eval rows, 1-256 (default: 128)
-  --sample-prompts N Rejection prompts, 1-1024 (default: 512)
-  --samples-per-prompt N Samples per prompt, 1-8 (default: 8)
-  --temperature N    Sampling temperature, 0.5-1.2 (default: 0.9)
-  --curriculum NAME  standard or mixed-hard (default: mixed-hard)
+  --sample-prompts N Rejection prompts, 1-1024 (default: 1024)
+  --samples-per-prompt N Samples per prompt, 1-8 (default: 4)
+  --temperature N    Sampling temperature, 0.5-1.2 (default: 0.7)
+  --curriculum NAME  standard or mixed-hard (default: standard)
   --hardware NAME    Eval hardware: H200 or B200
                      (default: derived from --variant)
   --confirm SPEND    Required for every paid stage

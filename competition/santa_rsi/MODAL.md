@@ -20,7 +20,7 @@ modal run modal_app.py --mode train --confirm SPEND --run-id santa-rsi-v1 --seed
 modal run modal_app.py --mode eval-base --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
 modal run modal_app.py --mode eval-trained --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
 modal run modal_app.py --mode merge --confirm SPEND --run-id santa-rsi-v1
-modal run modal_app.py --mode sample-rejection --confirm SPEND --run-id santa-rsi-v1 --seed 20261208 --sample-prompts 512 --samples-per-prompt 8 --temperature 0.9 --curriculum mixed-hard --hardware H200
+modal run modal_app.py --mode sample-rejection --confirm SPEND --run-id santa-rsi-v1 --seed 20261208 --sample-prompts 1024 --samples-per-prompt 4 --temperature 0.7 --curriculum standard --hardware H200
 modal run modal_app.py --mode train-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 24 --variant lora-ep2
 modal run modal_app.py --mode eval-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
 modal run modal_app.py --mode eval-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
@@ -113,10 +113,10 @@ cd competition\santa_rsi
 set MODAL_IMAGE_BUILDER_VERSION=2025.06
 modal run modal_app.py --mode preflight --variant lora-ep2 --hardware H200
 modal run modal_app.py --mode merge --confirm SPEND --run-id santa-rsi-v1
-modal run modal_app.py --mode sample-rejection --confirm SPEND --run-id santa-rsi-v1 --seed 20261208 --sample-prompts 512 --samples-per-prompt 8 --temperature 0.9 --curriculum mixed-hard --hardware H200
+modal run modal_app.py --mode sample-rejection --confirm SPEND --run-id santa-rsi-v1 --seed 20261208 --sample-prompts 1024 --samples-per-prompt 4 --temperature 0.7 --curriculum standard --hardware H200
 ```
 
-Skip the merge command if it already completed for `santa-rsi-v1`. Sampling uses 512 fresh standard prompts identity-disjoint from stage 1 train and seeds 42/43/44 eval, 8 samples per prompt at temperature 0.9 on one H200. The exact verifier keeps the shortest solved answer per prompt. Stage 2 data is each selected self-trajectory twice plus an equal total amount of gold replay: half replay is gold answers for unsolved sampled prompts, half is fresh replay with 30% harder 4-start/4-target/7-step puzzles under `mixed-hard` (use `--curriculum standard` for no harder replay).
+Skip the merge command if it already completed for `santa-rsi-v1`. Sampling uses 1024 fresh standard prompts identity-disjoint from stage 1 train and seeds 42/43/44 eval, 4 samples per prompt at temperature 0.7 on one H200, keeping the same 4096-generation cost cap as the earlier 512x8 run. The exact verifier keeps the shortest solved answer per prompt. Stage 2 data is each selected self-trajectory twice plus an equal total amount of gold replay: half replay is gold answers for unsolved sampled prompts, half is fresh same-distribution replay under the default `standard` curriculum (use `--curriculum mixed-hard` only to make 30% of fresh replay harder 4-start/4-target/7-step puzzles).
 
 Check the sampling result before training. Train only if `status` is `ready_for_stage2` (at least 64 unique solved prompts); if it is `insufficient_rejection_do_not_train`, stop and report `unique_solved_prompts` and `pass_at_k_rate` instead of spending on stage 2.
 
