@@ -6,6 +6,8 @@
 - Model: google/gemma-4-26B-A4B-it
 - Best-use tracks: none entered yet; Modal partner-track entry pending participant decision
 - Team lead: @eyesquareai
+- Checkpoint: https://huggingface.co/raylao/gemma4-santa-synthetic-rsi
+- Dataset: https://huggingface.co/datasets/raylao/santa-synthetic-register-trajectories
 - Branch of the public fork that holds the final code: work (planned; not yet published)
 
 ## What changed and why
@@ -34,7 +36,7 @@ Nothing.
 
 ## Limits
 
-Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains. No hard-curriculum eval, general regression check, or real Santa leaderboard claim. Checkpoint, dataset, writeup, X post, and public fork are not yet published.
+Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains. No hard-curriculum eval, general regression check, or real Santa leaderboard claim. Writeup, X post, and public fork are not yet published.
 
 ## Acknowledgment
 

@@ -102,11 +102,11 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/raylao/gemma4-santa-synthetic-rsi"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
   recipe: "competition/santa_rsi/gemma4-sft-lora-ep2.yaml"
   command: "modal run modal_app.py --mode train-stage2 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 24 --variant lora-ep2"
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
+  dataset: "https://huggingface.co/datasets/raylao/santa-synthetic-register-trajectories"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "competition/santa_rsi/generate.py"      # path of the code that generated it
   generated_with: []    # models that generated the data, each as "<service>: <model>"
   eval_command: "python competition/santa_rsi/eval.py --model <model> --seed <seed>"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
@@ -157,7 +157,7 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # a "Platforms used" section.
 artifacts: ["competition/santa_rsi/results.json"]
 agents: [{name: "Muse", model: "Muse Spark"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "Checkpoint, dataset, writeup, X post and public fork not yet published. Modal was used for training/eval; entering the Modal partner track is pending participant decision, so partner_tracks is empty."
+notes: "Checkpoint and dataset are public on HuggingFace; writeup, X post and public fork not yet published. Modal was used for training/eval; entering the Modal partner track is pending participant decision, so partner_tracks is empty."
 limitations: "Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains; no hard-curriculum eval, general regression check, or real Santa leaderboard claim."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
