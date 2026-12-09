@@ -28,7 +28,7 @@ track: "ft-gemma"
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: []
+partner_tracks: ["modal"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
 title: "Verifier rejection-sampling RSI for synthetic register program synthesis"
@@ -120,8 +120,8 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: ""          # which partner platforms you used, and for what
-  url: ""           # where to look at what you built, for example a demo
+  used: "Modal: LoRA EP2 training on H200:2, rejection sampling and eval on H200, merge and HF upload on CPU"          # which partner platforms you used, and for what
+  url: "https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeup"           # where to look at what you built, for example a demo
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------
@@ -157,7 +157,7 @@ writeup: "https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeu
                     # a "Platforms used" section.
 artifacts: ["competition/santa_rsi/results.json"]
 agents: [{name: "Muse", model: "Muse Spark"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "Checkpoint and dataset are public on HuggingFace; writeup and public fork published; X post not yet published. Modal was used for training/eval; entering the Modal partner track is pending participant decision, so partner_tracks is empty."
+notes: "Checkpoint and dataset are public on HuggingFace; writeup and public fork published; X post not yet published. Modal was used for training/eval; Entered in Modal partner track."
 limitations: "Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains; no hard-curriculum eval, general regression check, or real Santa leaderboard claim."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
