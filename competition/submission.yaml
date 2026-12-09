@@ -150,14 +150,14 @@ final_review: false
 #      for example trajectories.tar.gz.
 trajectories: []
 builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeup"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: ["competition/santa_rsi/results.json"]
 agents: [{name: "Muse", model: "Muse Spark"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "Checkpoint and dataset are public on HuggingFace; writeup, X post and public fork not yet published. Modal was used for training/eval; entering the Modal partner track is pending participant decision, so partner_tracks is empty."
+notes: "Checkpoint and dataset are public on HuggingFace; writeup and public fork published; X post not yet published. Modal was used for training/eval; entering the Modal partner track is pending participant decision, so partner_tracks is empty."
 limitations: "Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains; no hard-curriculum eval, general regression check, or real Santa leaderboard claim."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
