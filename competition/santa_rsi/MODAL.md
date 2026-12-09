@@ -130,3 +130,18 @@ modal run modal_app.py --mode eval-stage2 --confirm SPEND --run-id santa-rsi-v1 
 Stage 2 trains a fresh LoRA adapter on the merged stage 1 model at LR 5e-05 on `H200:2`; it does not overwrite checkpoint-120. Eval-stage2 uses the same greedy protocol, prompts, row count, and verifier as stage 1. Compare stage 2 against base 6/384 and stage 1 60/384; keep stage 1 as the submission checkpoint unless stage 2 wins on the same 3 seeds. Optional CPU merge for packaging: `modal run modal_app.py --mode merge-stage2 --confirm SPEND --run-id santa-rsi-v1`.
 
 Cost guards: sampling is capped at 1024 prompts, 8 samples per prompt, and 4096 total generations, one GPU, 90-minute timeout, no retries, one container. Stage 2 train is capped at 80 steps in code (24 recommended), 2-hour timeout, no retries, one container. Every paid stage requires `--confirm SPEND`.
+
+## 9. Upload merged stage 2 model and dataset to Hugging Face
+
+Run only after `merge-stage2` completes. The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
+
+Windows cmd, private first:
+
+```bat
+git pull origin work
+cd competition\santa_rsi
+set MODAL_IMAGE_BUILDER_VERSION=2025.06
+modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --model-repo <owner>/gemma4-santa-synthetic-rsi --dataset-repo <owner>/santa-synthetic-register-trajectories
+```
+
+Check both repos on Hugging Face, then publish by rerunning with `--public` appended. The model card reports stage 2 at 72/384 held-out solved; the dataset card states synthetic puzzles only, with no Santa scored or practice puzzles. If a target repo already exists and is public, a private upload refuses instead of silently publishing into it.
