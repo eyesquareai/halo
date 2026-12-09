@@ -1,4 +1,4 @@
-# Trajectory SFT for synthetic register program synthesis
+# Verifier rejection-sampling RSI for synthetic register program synthesis
 
 Team lead: @eyesquareai
 
@@ -15,18 +15,18 @@ No Santa scored or practice puzzles, frontier programs, or other participant cod
 - Synthetic generator creates register puzzles with gold step-by-step programs.
 - Training: 8,192 synthetic trajectory rows, seed 42, LoRA EP2, 120 steps, learning rate 1e-4, packing, max length 512.
 - Eval: held-out synthetic puzzles with identities disjoint from training, greedy decoding, exact verifier checks every register step and all targets.
-- No rejection-sampling stage was run for this checkpoint.
+- Rejection sampling: stage1 sampled 1024 fresh prompts x4; exact verifier kept 263 unique solved prompts; stage2 trained on selected self-trajectories plus replay (1052 rows, 24 steps, LR 5e-05).
 
 ## Results
 
 128 held-out puzzles per seed:
 
-| Seed | Base solved | Trained solved |
+| Seed | Base solved | Stage2 solved |
 |---|---:|---:|
 | 42 | 3/128 | 22/128 |
-| 43 | 2/128 | 16/128 |
-| 44 | 1/128 | 22/128 |
-| Total | 6/384 (1.5625%) | 60/384 (15.625%) |
+| 43 | 2/128 | 29/128 |
+| 44 | 1/128 | 21/128 |
+| Total | 6/384 (1.5625%) | 72/384 (18.75%) |
 
 Exact-match rate was 0 for both models: trained solutions that solved were verifier-valid alternatives, not copies of the gold program.
 
@@ -50,4 +50,4 @@ Modal: LoRA EP2 training on H200:2 and eval on 1x H200. Training runtime was 658
 
 ## Limitations
 
-Synthetic micro-puzzles only. This does not claim a real Santa leaderboard score, general reasoning improvement, or rejection-sampling gains.
+Synthetic micro-puzzles only. Stage1 was 60/384 (15.625%). This does not claim a real Santa leaderboard score or general reasoning improvement.
