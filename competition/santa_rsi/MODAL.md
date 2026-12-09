@@ -131,9 +131,24 @@ Stage 2 trains a fresh LoRA adapter on the merged stage 1 model at LR 5e-05 on `
 
 Cost guards: sampling is capped at 1024 prompts, 8 samples per prompt, and 4096 total generations, one GPU, 90-minute timeout, no retries, one container. Stage 2 train is capped at 80 steps in code (24 recommended), 2-hour timeout, no retries, one container. Every paid stage requires `--confirm SPEND`.
 
-## 9. Upload merged stage 2 model and dataset to Hugging Face
+## 8b. Stage 3 rejection loop (optional improvement)
 
-Run only after `merge-stage2` completes. The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
+Requires `merge-stage2`. Sampling uses merged-stage2, fresh seed, same caps/gates; train only if `ready_for_stage3`.
+
+```bat
+modal run modal_app.py --mode sample-rejection-stage3 --confirm SPEND --run-id santa-rsi-v1 --seed 20261209 --sample-prompts 1024 --samples-per-prompt 4 --temperature 0.7 --curriculum standard --hardware H200
+modal run modal_app.py --mode train-stage3 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 24 --variant lora-ep2
+modal run modal_app.py --mode eval-stage3 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage3 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage3 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+modal run modal_app.py --mode merge-stage3 --confirm SPEND --run-id santa-rsi-v1
+```
+
+Adopt stage 3 only if 3-seed total beats stage 2 72/384. `upload-hf` prefers merged-stage3 when present.
+
+## 9. Upload merged model and dataset to Hugging Face
+
+Run only after `merge-stage2` completes (and `merge-stage3` if stage 3 was adopted). The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
 
 Windows cmd, private first:
 

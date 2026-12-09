@@ -16,6 +16,7 @@ MAX_SAMPLE_PROMPTS = 1024
 MAX_SAMPLES_PER_PROMPT = 8
 MAX_SAMPLE_GENERATIONS = 4096
 MAX_STAGE2_STEPS = 80
+MAX_STAGE3_STEPS = 80
 MIN_REJECTION_SOLVED = 64
 SATURATION_SOLVED_RATE = 0.80
 
@@ -89,7 +90,7 @@ def prepare_files(run_id, seed, train_count, eval_count, max_steps, variant="ful
     spec = VARIANTS[variant]
     generated_train_rows, eval_rows = generate_dataset(seed, train_count, eval_count)
     train_rows = generated_train_rows if train_rows_override is None else train_rows_override
-    train_path = data_dir / ("train.jsonl" if stage == "stage1" else "stage2-train.jsonl")
+    train_path = data_dir / ("train.jsonl" if stage == "stage1" else f"{stage}-train.jsonl")
     eval_path = data_dir / "eval.jsonl"
     write_train_jsonl(train_rows, train_path)
     write_eval_jsonl(eval_rows, eval_path)
@@ -143,7 +144,7 @@ train_on_completions_only: true
 assistant_message_template: "<|turn>model\\n"
 pad_token: {pad_token}
 """
-    config_path = directory / ("gemma4-santa-synthetic-sft.yaml" if stage == "stage1" else "gemma4-santa-synthetic-stage2.yaml")
+    config_path = directory / ("gemma4-santa-synthetic-sft.yaml" if stage == "stage1" else f"gemma4-santa-synthetic-{stage}.yaml")
     config_path.write_text(config, encoding="utf-8")
     manifest = {
         "run_id": run_id,
@@ -170,14 +171,14 @@ pad_token: {pad_token}
         "hardware": spec["hardware"],
         "gpu": spec["gpu"],
     }
-    (directory / ("manifest.json" if stage == "stage1" else "stage2-manifest.json")).write_text(
+    (directory / ("manifest.json" if stage == "stage1" else f"{stage}-manifest.json")).write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
     return directory, config_path, manifest
 
 
 def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8", smoke=False, train_rows_override=None, model_path=MODEL_ID, checkpoint_subdir="checkpoint", learning_rate=None, stage="stage1"):
-    step_cap = MAX_STAGE2_STEPS if stage == "stage2" else MAX_TRAIN_STEPS
+    step_cap = MAX_STAGE3_STEPS if stage == "stage3" else MAX_STAGE2_STEPS if stage == "stage2" else MAX_TRAIN_STEPS
     if max_steps < 1 or max_steps > step_cap:
         raise ValueError(f"max_steps must be between 1 and {step_cap}.")
     started = time.time()
@@ -193,7 +194,7 @@ def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-e
         "scripts/training/sft.py",
         str(config_path),
     ]
-    (directory / ("train-command.json" if stage == "stage1" else "stage2-train-command.json")).write_text(
+    (directory / ("train-command.json" if stage == "stage1" else f"{stage}-train-command.json")).write_text(
         json.dumps({"command": command, "cwd": "/workspace"}, indent=2) + "\n",
         encoding="utf-8",
     )
@@ -205,7 +206,7 @@ def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-e
         "elapsed_seconds": round(time.time() - started, 3),
         "command": command,
     }
-    (directory / ("train-result.json" if stage == "stage1" else "stage2-train-result.json")).write_text(
+    (directory / ("train-result.json" if stage == "stage1" else f"{stage}-train-result.json")).write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8"
     )
     volume.commit()
@@ -348,7 +349,7 @@ def load_model(resolved_model):
     return model, tokenizer, base_model
 
 
-def sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum):
+def sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum, stage="stage2"):
     require_confirm(confirm)
     if sample_prompts < 1 or sample_prompts > MAX_SAMPLE_PROMPTS:
         raise ValueError(f"sample_prompts must be between 1 and {MAX_SAMPLE_PROMPTS}.")
@@ -361,11 +362,12 @@ def sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_pro
     if curriculum not in {"standard", "mixed-hard"}:
         raise ValueError("curriculum must be standard or mixed-hard.")
     directory = run_dir(run_id)
-    stage1_eval_path = directory / "eval" / "trained-seed42.json"
-    if stage1_eval_path.exists():
-        stage1_eval = json.loads(stage1_eval_path.read_text(encoding="utf-8"))
-        if stage1_eval.get("solved_rate", 0) >= SATURATION_SOLVED_RATE:
-            return {"run_id": run_id, "status": "skipped_saturation_gate", "stage1_solved_rate": stage1_eval["solved_rate"], "gate": SATURATION_SOLVED_RATE}
+    prior_label = "trained" if stage == "stage2" else "stage2"
+    prior_eval_path = directory / "eval" / f"{prior_label}-seed42.json"
+    if prior_eval_path.exists():
+        prior_eval = json.loads(prior_eval_path.read_text(encoding="utf-8"))
+        if prior_eval.get("solved_rate", 0) >= SATURATION_SOLVED_RATE:
+            return {"run_id": run_id, "status": "skipped_saturation_gate", "prior_solved_rate": prior_eval["solved_rate"], "gate": SATURATION_SOLVED_RATE}
     import torch
 
     from santa_synthetic import (
@@ -380,7 +382,9 @@ def sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_pro
 
     started = time.time()
     torch.manual_seed(seed)
-    resolved_model = str(latest_adapter_checkpoint(run_id))
+    resolved_model = str(directory / "merged-stage2") if stage == "stage3" else str(latest_adapter_checkpoint(run_id))
+    if stage == "stage3" and not (Path(resolved_model) / "config.json").exists():
+        raise FileNotFoundError("Stage3 sampling requires merged-stage2; run --mode merge-stage2 first.")
     model, tokenizer, base_model = load_model(resolved_model)
     seen = known_identities()
     prompt_rows = generate_split(seed, sample_prompts, seen)
@@ -451,21 +455,21 @@ def sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_pro
     hard_fraction = 0.3 if curriculum == "mixed-hard" else 0.0
     fresh_replay = generate_curriculum(seed + 777, fresh_needed, seen, hard_fraction=hard_fraction) if fresh_needed else []
     replay_rows = hard_replay + fresh_replay
-    stage2_rows = build_stage2_rows(selected, replay_rows, seed)
+    stage_rows = build_stage2_rows(selected, replay_rows, seed)
     data_dir = directory / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    write_train_jsonl(stage2_rows, data_dir / "stage2-train.jsonl")
-    with (data_dir / "rejection-selected.jsonl").open("w", encoding="utf-8") as handle:
+    write_train_jsonl(stage_rows, data_dir / f"{stage}-train.jsonl")
+    with (data_dir / ("rejection-selected.jsonl" if stage == "stage2" else f"rejection-{stage}-selected.jsonl")).open("w", encoding="utf-8") as handle:
         for row in selected:
             handle.write(json.dumps(row) + "\n")
-    with (data_dir / "rejection-candidates.jsonl").open("w", encoding="utf-8") as handle:
+    with (data_dir / ("rejection-candidates.jsonl" if stage == "stage2" else f"rejection-{stage}-candidates.jsonl")).open("w", encoding="utf-8") as handle:
         for row, candidates in zip(prompt_rows, candidates_by_prompt):
             handle.write(json.dumps({"identity": row["identity"], "candidates": candidates}) + "\n")
-    status = "ready_for_stage2" if len(selected) >= MIN_REJECTION_SOLVED else "insufficient_rejection_do_not_train"
+    status = f"ready_for_{stage}" if len(selected) >= MIN_REJECTION_SOLVED else "insufficient_rejection_do_not_train"
     result = {
         "run_id": run_id,
         "status": status,
-        "stage": "rejection_sampling",
+        "stage": f"rejection_sampling_{stage}",
         "source_checkpoint": resolved_model,
         "base_model": base_model,
         "seed": seed,
@@ -487,33 +491,33 @@ def sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_pro
         "max_new_tokens": 160,
         "candidates_per_prompt": "1 greedy + sampled remainder",
         "replay_rows": len(replay_rows),
-        "stage2_rows": len(stage2_rows),
+        f"{stage}_rows": len(stage_rows),
         "min_rejection_solved": MIN_REJECTION_SOLVED,
         "saturation_gate": SATURATION_SOLVED_RATE,
         "elapsed_seconds": round(time.time() - started, 3),
     }
-    (directory / "rejection-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    (directory / ("rejection-result.json" if stage == "stage2" else f"rejection-{stage}-result.json")).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     volume.commit()
     return result
 
 
-def train_stage2_impl(confirm, run_id, seed, max_steps, variant):
+def train_rejection_stage_impl(confirm, run_id, seed, max_steps, variant, stage="stage2"):
     require_confirm(confirm)
     if seed != 42:
-        raise ValueError("train-stage2 seed must be 42 to keep the stage1 data/eval protocol.")
+        raise ValueError(f"train-{stage} seed must be 42 to keep the data/eval protocol.")
     if variant not in VARIANTS or not VARIANTS[variant]["peft"]:
-        raise ValueError("train-stage2 requires a LoRA variant.")
+        raise ValueError(f"train-{stage} requires a LoRA variant.")
     directory = run_dir(run_id)
-    merged = directory / "merged"
+    merged = directory / ("merged" if stage == "stage2" else "merged-stage2")
     if not (merged / "config.json").exists():
-        raise FileNotFoundError("Stage2 requires the merged stage1 model; run --mode merge first.")
-    rejection_path = directory / "rejection-result.json"
+        raise FileNotFoundError(f"{stage} requires merged prior model; run merge mode first.")
+    rejection_path = directory / ("rejection-result.json" if stage == "stage2" else f"rejection-{stage}-result.json")
     if not rejection_path.exists():
-        raise FileNotFoundError("Stage2 requires rejection sampling first; run --mode sample-rejection.")
+        raise FileNotFoundError(f"{stage} requires rejection sampling first.")
     rejection = json.loads(rejection_path.read_text(encoding="utf-8"))
-    if rejection.get("status") != "ready_for_stage2":
+    if rejection.get("status") != f"ready_for_{stage}":
         raise ValueError(f"Rejection gate not passed: {rejection.get('status')}")
-    dataset_path = directory / "data" / "stage2-train.jsonl"
+    dataset_path = directory / "data" / f"{stage}-train.jsonl"
     rows = []
     for line in dataset_path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -521,11 +525,11 @@ def train_stage2_impl(confirm, run_id, seed, max_steps, variant):
         messages = json.loads(line)["prompt"]
         rows.append({"prompt": messages[0]["content"], "answer": messages[1]["content"]})
     if not rows:
-        raise ValueError("Stage2 dataset is empty.")
+        raise ValueError(f"{stage} dataset is empty.")
     return train_impl(
         run_id, 42, 8192, 256, max_steps, variant,
         train_rows_override=rows, model_path=str(merged),
-        checkpoint_subdir="checkpoint-stage2", learning_rate="5.0e-05", stage="stage2",
+        checkpoint_subdir=f"checkpoint-{stage}", learning_rate="5.0e-05", stage=stage,
     )
 
 
@@ -557,6 +561,8 @@ def evaluate_impl(
         resolved_model = str(run_dir(run_id) / "merged")
     elif model_path == "stage2":
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage2", "merged-stage2"))
+    elif model_path == "stage3":
+        resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage3", "merged-stage3"))
     else:
         resolved_model = model_path
     model, tokenizer, base_model = load_model(resolved_model)
@@ -593,7 +599,7 @@ def evaluate_impl(
                     "exact": text.strip() == row["answer"].strip(),
                 }
             )
-    label = model_path if model_path in {"base", "stage2", "adapter", "merged"} else "trained"
+    label = model_path if model_path in {"base", "stage2", "stage3", "adapter", "merged"} else "trained"
     result = {
         "run_id": run_id,
         "label": label,
@@ -633,25 +639,58 @@ def sample_rejection_b200(confirm: str, run_id: str, seed: int, sample_prompts: 
 
 @train_function(hopper_image, "H200:2", 2 * 60 * 60)
 def train_stage2_lora_ep2(confirm: str, run_id: str, seed: int, max_steps: int):
-    return train_stage2_impl(confirm, run_id, seed, max_steps, "lora-ep2")
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2")
 
 
 @train_function(blackwell_image, "B200:2", 2 * 60 * 60)
 def train_stage2_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: int):
-    return train_stage2_impl(confirm, run_id, seed, max_steps, "lora-ep2-b200")
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2-b200")
 
 
 @train_function(hopper_image, "H200:4", 2 * 60 * 60)
 def train_stage2_lora_ep4(confirm: str, run_id: str, seed: int, max_steps: int):
-    return train_stage2_impl(confirm, run_id, seed, max_steps, "lora-ep4")
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep4")
 
 
 @train_function(blackwell_image, "B200:4", 2 * 60 * 60)
 def train_stage2_lora_ep4_b200(confirm: str, run_id: str, seed: int, max_steps: int):
-    return train_stage2_impl(confirm, run_id, seed, max_steps, "lora-ep4-b200")
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep4-b200")
 
 
 TRAIN_STAGE2_FUNCTIONS = {"lora-ep2": train_stage2_lora_ep2, "lora-ep2-b200": train_stage2_lora_ep2_b200, "lora-ep4": train_stage2_lora_ep4, "lora-ep4-b200": train_stage2_lora_ep4_b200}
+
+
+@app.function(image=hopper_image, gpu="H200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=90 * 60, retries=0, max_containers=1)
+def sample_rejection_stage3_h200(confirm: str, run_id: str, seed: int, sample_prompts: int, samples_per_prompt: int, temperature: float, curriculum: str):
+    return sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum, stage="stage3")
+
+
+@app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=90 * 60, retries=0, max_containers=1)
+def sample_rejection_stage3_b200(confirm: str, run_id: str, seed: int, sample_prompts: int, samples_per_prompt: int, temperature: float, curriculum: str):
+    return sample_rejection_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum, stage="stage3")
+
+
+@train_function(hopper_image, "H200:2", 2 * 60 * 60)
+def train_stage3_lora_ep2(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2", stage="stage3")
+
+
+@train_function(blackwell_image, "B200:2", 2 * 60 * 60)
+def train_stage3_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2-b200", stage="stage3")
+
+
+@train_function(hopper_image, "H200:4", 2 * 60 * 60)
+def train_stage3_lora_ep4(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep4", stage="stage3")
+
+
+@train_function(blackwell_image, "B200:4", 2 * 60 * 60)
+def train_stage3_lora_ep4_b200(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep4-b200", stage="stage3")
+
+
+TRAIN_STAGE3_FUNCTIONS = {"lora-ep2": train_stage3_lora_ep2, "lora-ep2-b200": train_stage3_lora_ep2_b200, "lora-ep4": train_stage3_lora_ep4, "lora-ep4-b200": train_stage3_lora_ep4_b200}
 
 @app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=60 * 60, retries=0, max_containers=1)
 def evaluate_b200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str):
@@ -697,7 +736,7 @@ For the White Circle Halo Competition. Base model:
 synthetic prompts and stage 2 LoRA training (24 steps) on the
 merged stage 1 model. Held-out greedy solved rate over seeds
 42/43/44, 128 rows each: base 6/384, stage 1 60/384,
-stage 2 72/384. Exact-match rate 0. Synthetic puzzles only;
+stage 2 72/384. If this checkpoint is merged-stage3, it adds a further verifier rejection-sampling LoRA stage on merged-stage2; see writeup for its measured result. Exact-match rate 0. Synthetic puzzles only;
 no Santa scored or practice puzzles are included.
 """
 
@@ -720,7 +759,7 @@ and the verifier rejection-sampling stage in
 `competition/santa_rsi/modal_app.py`. `train.jsonl` is the
 stage 1 trajectory SFT data (seed 42, 8192 rows);
 `stage2-train.jsonl` is the verifier-selected self-trajectory
-plus gold replay data. No Santa scored or practice puzzles,
+plus gold replay data; `stage3-train.jsonl`, when present, is the next rejection-sampling round. No Santa scored or practice puzzles,
 frontier programs, or derivatives of them are included.
 """
 
@@ -754,7 +793,8 @@ def upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public):
     if not token:
         raise ValueError("huggingface-secret must provide HF_TOKEN.")
     directory = run_dir(run_id)
-    merged = directory / "merged-stage2"
+    merged_stage3 = directory / "merged-stage3"
+    merged = merged_stage3 if (merged_stage3 / "config.json").exists() else directory / "merged-stage2"
     if not (merged / "config.json").exists():
         raise FileNotFoundError("Run --mode merge-stage2 first.")
     stage2_data = directory / "data" / "stage2-train.jsonl"
@@ -767,6 +807,9 @@ def upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public):
     train_rows, _ = generate_dataset(42, 8192, 0)
     write_train_jsonl(train_rows, dataset_dir / "train.jsonl")
     (dataset_dir / "stage2-train.jsonl").write_bytes(stage2_data.read_bytes())
+    stage3_data = directory / "data" / "stage3-train.jsonl"
+    if stage3_data.exists():
+        (dataset_dir / "stage3-train.jsonl").write_bytes(stage3_data.read_bytes())
     (dataset_dir / "README.md").write_text(DATASET_CARD, encoding="utf-8")
     (merged / "README.md").write_text(MODEL_CARD, encoding="utf-8")
     from huggingface_hub import HfApi
@@ -828,7 +871,10 @@ def main(
                     "sample_rejection": f"1x {hardware}, {sample_prompts} fresh prompts x {samples_per_prompt} samples at temperature {temperature}, verifier-filtered, curriculum {curriculum}, 90 minute timeout, saturation gate {SATURATION_SOLVED_RATE}, minimum {MIN_REJECTION_SOLVED} unique solved prompts",
                     "train_stage2": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, rejection rows x2 plus equal gold replay, LR 5e-05, at most {MAX_STAGE2_STEPS} steps, requires merged stage1 and ready rejection gate",
                     "eval_stage2": f"1x {hardware}, {eval_n} rows, same greedy protocol as eval-trained",
-                    "upload_hf": "CPU upload of merged-stage2 model and synthetic dataset to HF, private unless --public",
+                    "upload_hf": "CPU upload of merged-stage3 if present else merged-stage2 model and synthetic dataset to HF, private unless --public",
+                    "sample_rejection_stage3": f"1x {hardware}, {sample_prompts} fresh prompts x {samples_per_prompt} from merged-stage2, verifier-filtered, 90 minute timeout, gates as stage2",
+                    "train_stage3": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, selected x2 plus equal replay incl unsolved gold, LR 5e-05, at most {MAX_STAGE3_STEPS} steps",
+                    "eval_stage3": f"1x {hardware}, {eval_n} rows, same greedy protocol",
                     "retries": 0,
                     "max_containers": 1,
                 },
@@ -863,14 +909,25 @@ def main(
         result = TRAIN_STAGE2_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage2":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "stage2")
+    elif mode == "sample-rejection-stage3":
+        sampler = sample_rejection_stage3_b200 if hardware == "B200" else sample_rejection_stage3_h200
+        result = sampler.remote(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
+    elif mode == "train-stage3":
+        if variant not in TRAIN_STAGE3_FUNCTIONS:
+            raise ValueError("train-stage3 requires a LoRA variant")
+        result = TRAIN_STAGE3_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
+    elif mode == "eval-stage3":
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage3")
     elif mode == "merge":
         result = merge_adapter.remote(confirm, run_id)
     elif mode == "merge-stage2":
         result = merge_adapter.remote(confirm, run_id, "checkpoint-stage2", "merged-stage2")
+    elif mode == "merge-stage3":
+        result = merge_adapter.remote(confirm, run_id, "checkpoint-stage3", "merged-stage3")
     elif mode == "upload-hf":
         if not model_repo or not dataset_repo:
             raise ValueError("upload-hf requires --model-repo owner/name and --dataset-repo owner/name.")
         result = upload_hf.remote(confirm, run_id, model_repo, dataset_repo, public)
     else:
-        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, or upload-hf")
+        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, or upload-hf")
     print(json.dumps(result, indent=2))
