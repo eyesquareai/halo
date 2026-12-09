@@ -144,11 +144,26 @@ modal run modal_app.py --mode eval-stage3 --confirm SPEND --run-id santa-rsi-v1 
 modal run modal_app.py --mode merge-stage3 --confirm SPEND --run-id santa-rsi-v1
 ```
 
-Adopt stage 3 only if 3-seed total beats stage 2 72/384. `upload-hf` prefers merged-stage3 when present.
+Adopt stage 3 only if 3-seed total beats stage 2 72/384.
+
+## 8c. Stage 4 prefix curriculum (optional improvement)
+
+Sampling uses merged-stage3 when present, else merged-stage2. Full solved trajectories are kept x2; unsolved candidates whose valid prefix hits at least one target are truncated at the last target hit and kept as subproblems (prompt targets = hit subset), weighted by targets hit; equal gold replay is added (up to half unsolved-prompt gold, remainder fresh; mixed-hard makes 30% of fresh hard). Train only if `ready_for_stage4` (full >= 64 and partial >= 64). Train base is locked to the sampling source checkpoint. Eval-stage4 uses the same standard greedy protocol.
+
+```bat
+modal run modal_app.py --mode sample-prefix-stage4 --confirm SPEND --run-id santa-rsi-v1 --seed 20261210 --sample-prompts 1024 --samples-per-prompt 4 --temperature 0.7 --curriculum standard --hardware H200
+modal run modal_app.py --mode train-stage4 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 32 --variant lora-ep2
+modal run modal_app.py --mode eval-stage4 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage4 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage4 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+modal run modal_app.py --mode merge-stage4 --confirm SPEND --run-id santa-rsi-v1
+```
+
+Adopt stage 4 only if 3-seed total beats the best prior stage. `upload-hf` prefers merged-stage4 when present.
 
 ## 9. Upload merged model and dataset to Hugging Face
 
-Run only after `merge-stage2` completes (and `merge-stage3` if stage 3 was adopted). The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
+Run only after `merge-stage2` completes (and `merge-stage3`/`merge-stage4` if those stages were adopted). The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
 
 Windows cmd, private first:
 
