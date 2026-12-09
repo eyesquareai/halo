@@ -737,6 +737,10 @@ def ensure_hf_repo(api, repo_id, repo_type, private):
         return
     if private:
         raise ValueError(f"{repo_id} already exists and is public; refusing private upload.")
+    update_settings = getattr(api, "update_repo_settings", None)
+    if update_settings is not None:
+        update_settings(repo_id, private=False, repo_type=repo_type)
+        return
     api.update_repo_visibility(repo_id, private=False, repo_type=repo_type)
 
 
