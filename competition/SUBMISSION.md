@@ -36,7 +36,7 @@ Nothing.
 
 ## Limits
 
-Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains. No hard-curriculum eval, general regression check, or real Santa leaderboard claim. Stage3 merge and HuggingFace upload are pending; the public checkpoint/dataset are still stage2. X post is not yet published.
+Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains. No hard-curriculum eval, general regression check, or real Santa leaderboard claim. Later prefix-curriculum and hard-completion candidates scored below stage3 and were not adopted.
 
 ## Acknowledgment
 
