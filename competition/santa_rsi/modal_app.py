@@ -1089,6 +1089,103 @@ def upload_hf(confirm: str, run_id: str, model_repo: str, dataset_repo: str, pub
     return upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public)
 
 
+def diagnose_record(record):
+    from santa_synthetic import STEP_RE, apply_op
+
+    registers = {index: value for index, value in enumerate(record["starts"])}
+    lines = [line.strip() for line in record["prediction"].strip().splitlines() if line.strip()]
+    done = bool(lines and lines[-1] == "DONE")
+    step_lines = lines[:-1] if done else lines
+    reason = "valid_but_incomplete" if done else "missing_done"
+    valid_steps = 0
+    for expected_step, line in enumerate(step_lines, start=1):
+        if expected_step > 8:
+            reason = "too_many_steps"
+            break
+        match = STEP_RE.match(line)
+        if match is None:
+            reason = "format"
+            break
+        step, dest, left_index, op, right_index, claimed = match.groups()
+        step, dest, left_index, right_index, claimed = int(step), int(dest), int(left_index), int(right_index), int(claimed)
+        if step != expected_step:
+            reason = "step_number"
+            break
+        if dest in registers or dest > 15:
+            reason = "destination_register"
+            break
+        if left_index not in registers or right_index not in registers:
+            reason = "unknown_register"
+            break
+        value = apply_op(registers[left_index], op, registers[right_index])
+        if value is None:
+            reason = "invalid_division"
+            break
+        if value != claimed:
+            reason = "arithmetic_mismatch"
+            break
+        registers[dest] = value
+        valid_steps += 1
+    else:
+        if done and valid_steps == len(step_lines):
+            reason = "solved" if record["solved"] else "valid_but_incomplete"
+    targets_hit = sum(target in registers.values() for target in record["targets"])
+    return {
+        "reason": reason,
+        "targets_hit": targets_hit,
+        "valid_steps": valid_steps,
+        "claimed_steps": len(step_lines),
+        "done": done,
+        "early_done": done and valid_steps < 6 and targets_hit < len(record["targets"]),
+        "max_target": max(record["targets"]),
+    }
+
+
+def diagnose_eval_impl(confirm, run_id):
+    require_confirm(confirm)
+    from collections import Counter
+
+    directory = run_dir(run_id)
+    labels = {}
+    paired = Counter()
+    records_by_label = {}
+    for label in ("stage3", "stage4"):
+        records = []
+        for seed in (42, 43, 44):
+            path = directory / "eval" / f"{label}-seed{seed}-predictions.jsonl"
+            if not path.exists():
+                raise FileNotFoundError(f"Missing eval predictions: {path}")
+            records.extend(json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+        records_by_label[label] = records
+        diagnoses = [diagnose_record(record) for record in records]
+        unsolved = [diagnosis for record, diagnosis in zip(records, diagnoses) if not record["solved"]]
+        magnitude = {}
+        for name, low, high in (("<=100", 0, 100), ("101-1000", 101, 1000), (">1000", 1001, 10**18)):
+            rows = [(record, diagnosis) for record, diagnosis in zip(records, diagnoses) if low <= diagnosis["max_target"] <= high]
+            magnitude[name] = {"rows": len(rows), "solved": sum(record["solved"] for record, _ in rows)}
+        labels[label] = {
+            "rows": len(records),
+            "solved": sum(record["solved"] for record in records),
+            "failure_reasons": dict(Counter(diagnosis["reason"] for diagnosis in unsolved)),
+            "unsolved_targets_hit": dict(Counter(str(diagnosis["targets_hit"]) for diagnosis in unsolved)),
+            "unsolved_early_done": sum(diagnosis["early_done"] for diagnosis in unsolved),
+            "unsolved_valid_steps": dict(Counter(str(diagnosis["valid_steps"]) for diagnosis in unsolved)),
+            "max_target_magnitude": magnitude,
+        }
+    for stage3, stage4 in zip(records_by_label["stage3"], records_by_label["stage4"]):
+        key = "both_solved" if stage3["solved"] and stage4["solved"] else "stage3_only" if stage3["solved"] else "stage4_only" if stage4["solved"] else "neither"
+        paired[key] += 1
+    result = {"run_id": run_id, "labels": labels, "paired_stage3_stage4": dict(paired)}
+    (directory / "eval" / "diagnosis-stage3-stage4.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    volume.commit()
+    return result
+
+
+@app.function(image=hopper_image, cpu=2, memory=4096, volumes={"/mnt/halo": volume}, timeout=30 * 60, retries=0, max_containers=1)
+def diagnose_eval(confirm: str, run_id: str):
+    return diagnose_eval_impl(confirm, run_id)
+
+
 @app.local_entrypoint()
 def main(
     mode: str = "preflight",
@@ -1196,6 +1293,8 @@ def main(
         if not model_repo or not dataset_repo:
             raise ValueError("upload-hf requires --model-repo owner/name and --dataset-repo owner/name.")
         result = upload_hf.remote(confirm, run_id, model_repo, dataset_repo, public)
+    elif mode == "diagnose-eval":
+        result = diagnose_eval.remote(confirm, run_id)
     else:
-        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, or upload-hf")
+        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, or diagnose-eval")
     print(json.dumps(result, indent=2))
