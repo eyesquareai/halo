@@ -174,4 +174,4 @@ set MODAL_IMAGE_BUILDER_VERSION=2025.06
 modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --model-repo <owner>/gemma4-santa-synthetic-rsi --dataset-repo <owner>/santa-synthetic-register-trajectories
 ```
 
-Check both repos on Hugging Face, then publish by rerunning with `--public` appended. The model card reports stage 2 at 72/384 held-out solved; the dataset card states synthetic puzzles only, with no Santa scored or practice puzzles. If a target repo already exists and is public, a private upload refuses instead of silently publishing into it.
+Check both repos on Hugging Face, then publish by rerunning with `--public` appended. The model card reports adopted stage 3 at 89/384 held-out solved and the non-adopted stage 4 candidate at 82/384; the dataset card states synthetic puzzles only, with no Santa scored or practice puzzles. If a target repo already exists and is public, a private upload refuses instead of silently publishing into it.

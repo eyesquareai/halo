@@ -979,10 +979,13 @@ tags:
 For the White Circle Halo Competition. Base model:
 `google/gemma-4-26B-A4B-it`. Stage 1 LoRA EP2 trajectory SFT
 (120 steps, seed 42), then verifier rejection sampling on fresh
-synthetic prompts and stage 2 LoRA training (24 steps) on the
-merged stage 1 model. Held-out greedy solved rate over seeds
+synthetic prompts, stage 2 LoRA training (24 steps) on the
+merged stage 1 model, and stage 3 LoRA training (24 steps) on
+the merged stage 2 model. Held-out greedy solved rate over seeds
 42/43/44, 128 rows each: base 6/384, stage 1 60/384,
-stage 2 72/384, exact-match rate 0 through stage 2. If this checkpoint is merged-stage3 or merged-stage4, it adds further verifier rejection-sampling / prefix-curriculum LoRA stages; see writeup for measured results. Synthetic puzzles only;
+stage 2 72/384, stage 3 89/384, exact-match rate 0. A stage 4
+prefix-curriculum candidate scored 82/384 and was not adopted.
+Synthetic puzzles only;
 no Santa scored or practice puzzles are included.
 """
 
@@ -1058,7 +1061,7 @@ def upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public):
     if stage3_data.exists():
         (dataset_dir / "stage3-train.jsonl").write_bytes(stage3_data.read_bytes())
     stage4_data = directory / "data" / "stage4-train.jsonl"
-    if stage4_data.exists():
+    if merged == merged_stage4 and stage4_data.exists():
         (dataset_dir / "stage4-train.jsonl").write_bytes(stage4_data.read_bytes())
     (dataset_dir / "README.md").write_text(DATASET_CARD, encoding="utf-8")
     (merged / "README.md").write_text(MODEL_CARD, encoding="utf-8")
@@ -1073,6 +1076,7 @@ def upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public):
     volume.commit()
     return {
         "run_id": run_id,
+        "merged": str(merged),
         "model": model_repo,
         "dataset": dataset_repo,
         "private": private,
