@@ -1063,25 +1063,27 @@ def make_soup345(confirm: str, run_id: str):
     for source in sources[1:]:
         if sorted(path.name for path in source.glob("*.safetensors")) != shard_names:
             raise ValueError(f"Shard layout differs: {source}")
+    differing_keys = {}
     for shard_name in shard_names:
         handles = [safe_open(str(source / shard_name), framework="pt", device="cpu") for source in sources]
-        keys = sorted(handles[0].keys())
-        for handle in handles[1:]:
-            if set(handle.keys()) != set(keys):
-                raise ValueError(f"Tensor keys differ in {shard_name}")
+        key_sets = [set(handle.keys()) for handle in handles]
+        keys = sorted(set.union(*key_sets))
+        differing = [key for key in keys if sum(key in key_set for key_set in key_sets) != len(handles)]
+        if differing:
+            differing_keys[shard_name] = differing
         averaged = {}
         for key in keys:
+            tensors = [handle.get_tensor(key) for handle, key_set in zip(handles, key_sets) if key in key_set]
             total = None
-            for handle in handles:
-                tensor = handle.get_tensor(key)
+            for tensor in tensors:
                 total = tensor.float() if total is None else total + tensor.float()
-            averaged[key] = (total / len(handles)).to(handles[0].get_tensor(key).dtype)
+            averaged[key] = (total / len(tensors)).to(tensors[0].dtype)
         save_file(averaged, str(output / shard_name), metadata={"format": "pt"})
     for path in sources[0].iterdir():
         if path.is_file() and path.suffix != ".safetensors":
             shutil.copy2(path, output / path.name)
     volume.commit()
-    return {"run_id": run_id, "sources": [str(source) for source in sources], "merged": str(output), "status": "complete"}
+    return {"run_id": run_id, "sources": [str(source) for source in sources], "merged": str(output), "differing_keys": differing_keys, "status": "complete"}
 
 
 MODEL_CARD = """---
