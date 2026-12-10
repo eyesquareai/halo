@@ -1065,9 +1065,9 @@ def make_soup345(confirm: str, run_id: str):
             raise ValueError(f"Shard layout differs: {source}")
     for shard_name in shard_names:
         handles = [safe_open(str(source / shard_name), framework="pt", device="cpu") for source in sources]
-        keys = list(handles[0].keys())
+        keys = sorted(handles[0].keys())
         for handle in handles[1:]:
-            if list(handle.keys()) != keys:
+            if set(handle.keys()) != set(keys):
                 raise ValueError(f"Tensor keys differ in {shard_name}")
         averaged = {}
         for key in keys:
