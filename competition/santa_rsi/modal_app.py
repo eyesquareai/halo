@@ -1063,17 +1063,24 @@ def make_soup345(confirm: str, run_id: str):
     for source in sources[1:]:
         if sorted(path.name for path in source.glob("*.safetensors")) != shard_names:
             raise ValueError(f"Shard layout differs: {source}")
-    differing_keys = {}
+    locations = []
+    for source in sources:
+        location = {}
+        for shard_name in shard_names:
+            handle = safe_open(str(source / shard_name), framework="pt", device="cpu")
+            for key in handle.keys():
+                location[key] = shard_name
+        locations.append(location)
+    differing_keys = sorted(key for key in set.union(*(set(location) for location in locations)) if sum(key in location for location in locations) != len(sources))
     for shard_name in shard_names:
-        handles = [safe_open(str(source / shard_name), framework="pt", device="cpu") for source in sources]
-        key_sets = [set(handle.keys()) for handle in handles]
-        keys = sorted(set.union(*key_sets))
-        differing = [key for key in keys if sum(key in key_set for key_set in key_sets) != len(handles)]
-        if differing:
-            differing_keys[shard_name] = differing
+        reference = safe_open(str(sources[0] / shard_name), framework="pt", device="cpu")
         averaged = {}
-        for key in keys:
-            tensors = [handle.get_tensor(key) for handle, key_set in zip(handles, key_sets) if key in key_set]
+        for key in sorted(reference.keys()):
+            tensors = []
+            for source, location in zip(sources, locations):
+                if key in location:
+                    handle = safe_open(str(source / location[key]), framework="pt", device="cpu")
+                    tensors.append(handle.get_tensor(key))
             total = None
             for tensor in tensors:
                 total = tensor.float() if total is None else total + tensor.float()
