@@ -1216,7 +1216,7 @@ def diagnose_eval_impl(confirm, run_id):
     labels = {}
     paired = Counter()
     records_by_label = {}
-    for label in ("stage3", "stage4"):
+    for label in ("stage3", "stage4", "stage5"):
         records = []
         for seed in (42, 43, 44):
             path = directory / "eval" / f"{label}-seed{seed}-predictions.jsonl"
@@ -1242,7 +1242,11 @@ def diagnose_eval_impl(confirm, run_id):
     for stage3, stage4 in zip(records_by_label["stage3"], records_by_label["stage4"]):
         key = "both_solved" if stage3["solved"] and stage4["solved"] else "stage3_only" if stage3["solved"] else "stage4_only" if stage4["solved"] else "neither"
         paired[key] += 1
-    result = {"run_id": run_id, "labels": labels, "paired_stage3_stage4": dict(paired)}
+    paired_stage5 = Counter()
+    for stage3, stage5 in zip(records_by_label["stage3"], records_by_label["stage5"]):
+        key = "both_solved" if stage3["solved"] and stage5["solved"] else "stage3_only" if stage3["solved"] else "stage5_only" if stage5["solved"] else "neither"
+        paired_stage5[key] += 1
+    result = {"run_id": run_id, "labels": labels, "paired_stage3_stage4": dict(paired), "paired_stage3_stage5": dict(paired_stage5)}
     (directory / "eval" / "diagnosis-stage3-stage4.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     volume.commit()
     return result
