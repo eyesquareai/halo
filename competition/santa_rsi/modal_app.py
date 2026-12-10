@@ -1405,7 +1405,11 @@ def diagnose_eval_impl(confirm, run_id):
     for stage3, soup in zip(records_by_label["stage3"], records_by_label["soup345"]):
         key = "both_solved" if stage3["solved"] and soup["solved"] else "stage3_only" if stage3["solved"] else "soup_only" if soup["solved"] else "neither"
         paired_soup[key] += 1
-    result = {"run_id": run_id, "labels": labels, "paired_stage3_stage4": dict(paired), "paired_stage3_stage5": dict(paired_stage5), "paired_stage3_soup345": dict(paired_soup)}
+    paired_stage6 = Counter()
+    for stage3, stage6 in zip(records_by_label["stage3"], records_by_label["stage6"]):
+        key = "both_solved" if stage3["solved"] and stage6["solved"] else "stage3_only" if stage3["solved"] else "stage6_only" if stage6["solved"] else "neither"
+        paired_stage6[key] += 1
+    result = {"run_id": run_id, "labels": labels, "paired_stage3_stage4": dict(paired), "paired_stage3_stage5": dict(paired_stage5), "paired_stage3_soup345": dict(paired_soup), "paired_stage3_stage6": dict(paired_stage6)}
     (directory / "eval" / "diagnosis-stage3-stage4.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     volume.commit()
     return result
