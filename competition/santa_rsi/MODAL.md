@@ -175,3 +175,20 @@ modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --
 ```
 
 Check both repos on Hugging Face, then publish by rerunning with `--public` appended. The model card reports adopted stage 3 at 89/384 held-out solved and the non-adopted stage 4 candidate at 82/384; the dataset card states synthetic puzzles only, with no Santa scored or practice puzzles. If a target repo already exists and is public, a private upload refuses instead of silently publishing into it.
+
+## 8d. Stage 7 preference-weighted SFT candidate
+
+Stage 7 is not DPO. It branches from `merged-stage3` and reuses the stage 4 candidate file: a shortest verifier-solved chosen trajectory is weighted x4 when the same prompt also has a near-miss candidate whose valid prefix hits at least two targets, otherwise x2; hard gold replay for unsolved prompts is weighted x1 and capped at the chosen-prompt count. Rejected near-miss trajectories are counted and explicitly excluded from SFT. Train only if `prepare-stage7` returns `ready_for_stage7`. No merge or upload mode prefers stage 7.
+
+```bat
+git pull origin work
+cd competition\santa_rsi
+set MODAL_IMAGE_BUILDER_VERSION=2025.06
+modal run modal_app.py --mode prepare-stage7 --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode train-stage7 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 24 --variant lora-ep2
+modal run modal_app.py --mode eval-stage7 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage7 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage7 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+```
+
+Adopt stage 7 only if the 3-seed total is greater than stage 3 at 89/384.
