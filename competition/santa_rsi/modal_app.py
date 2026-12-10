@@ -830,6 +830,8 @@ def evaluate_impl(
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage4", "merged-stage4"))
     elif model_path == "stage5":
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage5", "merged-stage5"))
+    elif model_path == "soup345":
+        resolved_model = str(directory / "merged-soup345")
     else:
         resolved_model = model_path
     model, tokenizer, base_model = load_model(resolved_model)
@@ -866,7 +868,7 @@ def evaluate_impl(
                     "exact": text.strip() == row["answer"].strip(),
                 }
             )
-    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "adapter", "merged"} else "trained"
+    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "soup345", "adapter", "merged"} else "trained"
     result = {
         "run_id": run_id,
         "label": label,
@@ -1029,6 +1031,57 @@ def merge_adapter(confirm: str, run_id: str, checkpoint_subdir: str = "checkpoin
         raise FileNotFoundError(f"Merged checkpoint has no config.json: {merged}")
     volume.commit()
     return {"run_id": run_id, "adapter": str(checkpoint), "merged": str(merged), "status": "complete"}
+
+
+@app.function(image=hopper_image, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=2 * 60 * 60, retries=0, max_containers=1)
+def make_soup345(confirm: str, run_id: str):
+    require_confirm(confirm)
+    import shutil
+
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    directory = run_dir(run_id)
+    sources = [directory / "merged-stage3"]
+    for stage in ("stage4", "stage5"):
+        candidate = directory / f"merged-candidate-{stage}"
+        if not (candidate / "config.json").exists():
+            checkpoint = latest_checkpoint(run_id, f"checkpoint-{stage}", f"merged-candidate-{stage}")
+            if not (checkpoint / "adapter_config.json").exists():
+                raise ValueError(f"Latest {stage} checkpoint is not a LoRA adapter: {checkpoint}")
+            command = ["python", "scripts/after_training/merge_peft_adapters.py", "--adapter_dir", str(checkpoint), "--output_dir", str(candidate), "--streaming", "--base_revision", MODEL_REVISION]
+            subprocess.run(command, cwd="/workspace", check=True)
+        sources.append(candidate)
+    for source in sources:
+        if not (source / "config.json").exists():
+            raise FileNotFoundError(f"Missing soup source: {source}")
+    output = directory / "merged-soup345"
+    output.mkdir(parents=True, exist_ok=True)
+    shard_names = sorted(path.name for path in sources[0].glob("*.safetensors"))
+    if not shard_names:
+        raise FileNotFoundError(f"No safetensors shards in {sources[0]}")
+    for source in sources[1:]:
+        if sorted(path.name for path in source.glob("*.safetensors")) != shard_names:
+            raise ValueError(f"Shard layout differs: {source}")
+    for shard_name in shard_names:
+        handles = [safe_open(str(source / shard_name), framework="pt", device="cpu") for source in sources]
+        keys = list(handles[0].keys())
+        for handle in handles[1:]:
+            if list(handle.keys()) != keys:
+                raise ValueError(f"Tensor keys differ in {shard_name}")
+        averaged = {}
+        for key in keys:
+            total = None
+            for handle in handles:
+                tensor = handle.get_tensor(key)
+                total = tensor.float() if total is None else total + tensor.float()
+            averaged[key] = (total / len(handles)).to(handles[0].get_tensor(key).dtype)
+        save_file(averaged, str(output / shard_name), metadata={"format": "pt"})
+    for path in sources[0].iterdir():
+        if path.is_file() and path.suffix != ".safetensors":
+            shutil.copy2(path, output / path.name)
+    volume.commit()
+    return {"run_id": run_id, "sources": [str(source) for source in sources], "merged": str(output), "status": "complete"}
 
 
 MODEL_CARD = """---
@@ -1374,6 +1427,10 @@ def main(
         result = TRAIN_STAGE5_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage5":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "stage5")
+    elif mode == "make-soup345":
+        result = make_soup345.remote(confirm, run_id)
+    elif mode == "eval-soup345":
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "soup345")
     else:
         raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, or eval-stage5")
     print(json.dumps(result, indent=2))
