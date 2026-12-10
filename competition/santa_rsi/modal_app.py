@@ -18,6 +18,7 @@ MAX_SAMPLE_GENERATIONS = 4096
 MAX_STAGE2_STEPS = 80
 MAX_STAGE3_STEPS = 80
 MAX_STAGE4_STEPS = 80
+MAX_STAGE5_STEPS = 80
 MIN_PREFIX_ROWS = 64
 MIN_REJECTION_SOLVED = 64
 SATURATION_SOLVED_RATE = 0.80
@@ -180,7 +181,7 @@ pad_token: {pad_token}
 
 
 def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8", smoke=False, train_rows_override=None, model_path=MODEL_ID, checkpoint_subdir="checkpoint", learning_rate=None, stage="stage1"):
-    step_cap = MAX_STAGE4_STEPS if stage == "stage4" else MAX_STAGE3_STEPS if stage == "stage3" else MAX_STAGE2_STEPS if stage == "stage2" else MAX_TRAIN_STEPS
+    step_cap = MAX_STAGE5_STEPS if stage == "stage5" else MAX_STAGE4_STEPS if stage == "stage4" else MAX_STAGE3_STEPS if stage == "stage3" else MAX_STAGE2_STEPS if stage == "stage2" else MAX_TRAIN_STEPS
     if max_steps < 1 or max_steps > step_cap:
         raise ValueError(f"max_steps must be between 1 and {step_cap}.")
     started = time.time()
@@ -709,6 +710,57 @@ def sample_prefix_stage4_impl(confirm, run_id, seed, sample_prompts, samples_per
     return result
 
 
+def prepare_stage5_impl(confirm, run_id):
+    require_confirm(confirm)
+    import random
+
+    from santa_synthetic import generate_split, known_identities, select_rejection_rows, write_train_jsonl
+
+    directory = run_dir(run_id)
+    stage4_result = json.loads((directory / "rejection-stage4-result.json").read_text(encoding="utf-8"))
+    seed = stage4_result["seed"]
+    sample_prompts = stage4_result["sample_prompts"]
+    prompt_rows = generate_split(seed, sample_prompts, known_identities())
+    candidate_rows = [
+        json.loads(line)
+        for line in (directory / "data" / "prefix-stage4-candidates.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    if [row["identity"] for row in candidate_rows] != [row["identity"] for row in prompt_rows]:
+        raise ValueError("Stage4 candidate identities do not match regenerated prompts.")
+    selected = select_rejection_rows(prompt_rows, [row["candidates"] for row in candidate_rows])
+    selected_identities = {row["identity"] for row in selected}
+    short_solved = [
+        row for row in selected
+        if len([line for line in row["answer"].splitlines() if line.strip()]) - 1 <= 6
+    ]
+    unsolved_gold = [row for row in prompt_rows if row["identity"] not in selected_identities]
+    rows = [dict(row) for row in short_solved] + [dict(row) for row in unsolved_gold] * 2
+    random.Random(seed).shuffle(rows)
+    data_dir = directory / "data"
+    write_train_jsonl(rows, data_dir / "stage5-train.jsonl")
+    result = {
+        "run_id": run_id,
+        "status": "ready_for_stage5" if len(short_solved) >= MIN_REJECTION_SOLVED and unsolved_gold else "insufficient_stage5_do_not_train",
+        "stage": "hard_full_completion_stage5",
+        "source_checkpoint": str(directory / "merged-stage3"),
+        "seed": seed,
+        "sample_prompts": sample_prompts,
+        "unique_solved_prompts": len(selected),
+        "short_solved_rows": len(short_solved),
+        "unsolved_gold_prompts": len(unsolved_gold),
+        "stage5_rows": len(rows),
+    }
+    (directory / "rejection-stage5-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    volume.commit()
+    return result
+
+
+@app.function(image=hopper_image, cpu=2, memory=4096, volumes={"/mnt/halo": volume}, timeout=30 * 60, retries=0, max_containers=1)
+def prepare_stage5(confirm: str, run_id: str):
+    return prepare_stage5_impl(confirm, run_id)
+
+
 def train_rejection_stage_impl(confirm, run_id, seed, max_steps, variant, stage="stage2"):
     require_confirm(confirm)
     if seed != 42:
@@ -720,7 +772,7 @@ def train_rejection_stage_impl(confirm, run_id, seed, max_steps, variant, stage=
     if not rejection_path.exists():
         raise FileNotFoundError(f"{stage} requires rejection sampling first.")
     rejection = json.loads(rejection_path.read_text(encoding="utf-8"))
-    if stage == "stage4":
+    if stage in {"stage4", "stage5"}:
         merged = Path(rejection.get("source_checkpoint", ""))
     else:
         merged = directory / ("merged" if stage == "stage2" else "merged-stage2")
@@ -776,6 +828,8 @@ def evaluate_impl(
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage3", "merged-stage3"))
     elif model_path == "stage4":
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage4", "merged-stage4"))
+    elif model_path == "stage5":
+        resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage5", "merged-stage5"))
     else:
         resolved_model = model_path
     model, tokenizer, base_model = load_model(resolved_model)
@@ -812,7 +866,7 @@ def evaluate_impl(
                     "exact": text.strip() == row["answer"].strip(),
                 }
             )
-    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "adapter", "merged"} else "trained"
+    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "adapter", "merged"} else "trained"
     result = {
         "run_id": run_id,
         "label": label,
@@ -937,6 +991,19 @@ def train_stage4_lora_ep4_b200(confirm: str, run_id: str, seed: int, max_steps: 
 
 
 TRAIN_STAGE4_FUNCTIONS = {"lora-ep2": train_stage4_lora_ep2, "lora-ep2-b200": train_stage4_lora_ep2_b200, "lora-ep4": train_stage4_lora_ep4, "lora-ep4-b200": train_stage4_lora_ep4_b200}
+
+
+@train_function(hopper_image, "H200:2", 2 * 60 * 60)
+def train_stage5_lora_ep2(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2", stage="stage5")
+
+
+@train_function(blackwell_image, "B200:2", 2 * 60 * 60)
+def train_stage5_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2-b200", stage="stage5")
+
+
+TRAIN_STAGE5_FUNCTIONS = {"lora-ep2": train_stage5_lora_ep2, "lora-ep2-b200": train_stage5_lora_ep2_b200}
 
 @app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=60 * 60, retries=0, max_containers=1)
 def evaluate_b200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str):
@@ -1295,6 +1362,14 @@ def main(
         result = upload_hf.remote(confirm, run_id, model_repo, dataset_repo, public)
     elif mode == "diagnose-eval":
         result = diagnose_eval.remote(confirm, run_id)
+    elif mode == "prepare-stage5":
+        result = prepare_stage5.remote(confirm, run_id)
+    elif mode == "train-stage5":
+        if variant not in TRAIN_STAGE5_FUNCTIONS:
+            raise ValueError("train-stage5 requires lora-ep2 or lora-ep2-b200")
+        result = TRAIN_STAGE5_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
+    elif mode == "eval-stage5":
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage5")
     else:
-        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, or diagnose-eval")
+        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, or eval-stage5")
     print(json.dumps(result, indent=2))
