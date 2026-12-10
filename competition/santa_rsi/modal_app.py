@@ -761,6 +761,84 @@ def prepare_stage5(confirm: str, run_id: str):
     return prepare_stage5_impl(confirm, run_id)
 
 
+def solver_answer(starts, targets, width=3000, max_steps=6):
+    from santa_synthetic import apply_op
+
+    target_set = set(targets)
+    beam = [(tuple(starts), ())]
+    seen = {tuple(sorted(starts))}
+    for _ in range(max_steps):
+        candidates = {}
+        for registers, steps in beam:
+            for left_index, left in enumerate(registers):
+                for right_index, right in enumerate(registers):
+                    for op in "+-*/":
+                        value = apply_op(left, op, right)
+                        if value is None or value <= 1 or value > 10000 or value in registers:
+                            continue
+                        next_registers = registers + (value,)
+                        key = tuple(sorted(next_registers))
+                        if key in seen:
+                            continue
+                        next_steps = steps + ((left_index, op, right_index, value),)
+                        if target_set <= set(next_registers):
+                            lines = [
+                                f"STEP{index + 1}: R{len(starts) + index} = R{left} {op} R{right} = {value}"
+                                for index, (left, op, right, value) in enumerate(next_steps)
+                            ]
+                            return "\n".join(lines + ["DONE"])
+                        score = len(target_set & set(next_registers)) * 1000
+                        for target in target_set - set(next_registers):
+                            if any(target % value == 0 or abs(target - value) <= 20 for value in next_registers):
+                                score += 10
+                            score -= min(abs(target - value) for value in next_registers) / 1000
+                        if key not in candidates or score > candidates[key][0]:
+                            candidates[key] = (score, next_registers, next_steps)
+        ranked = sorted(candidates.values(), key=lambda item: -item[0])[:width]
+        beam = [(registers, steps) for _, registers, steps in ranked]
+        seen.update(tuple(sorted(registers)) for registers, _ in beam)
+        if not beam:
+            break
+    return None
+
+
+def prepare_stage6_impl(confirm, run_id):
+    require_confirm(confirm)
+    import random
+
+    from santa_synthetic import generate_split, known_identities, verify_answer, write_train_jsonl
+
+    directory = run_dir(run_id)
+    seed = 20261211
+    prompt_rows = generate_split(seed, 1024, known_identities())
+    solved_rows = []
+    for row in prompt_rows:
+        answer = solver_answer(row["starts"], row["targets"])
+        if answer is not None and verify_answer(row["starts"], row["targets"], answer):
+            solved_rows.append({**row, "answer": answer, "source": "solver_canonical"})
+    rows = [dict(row) for row in solved_rows] * 2
+    random.Random(seed).shuffle(rows)
+    write_train_jsonl(rows, directory / "data" / "stage6-train.jsonl")
+    result = {
+        "run_id": run_id,
+        "status": "ready_for_stage6" if len(solved_rows) >= 512 else "insufficient_stage6_do_not_train",
+        "stage": "solver_canonical_stage6",
+        "source_checkpoint": str(directory / "merged-soup345"),
+        "seed": seed,
+        "sample_prompts": len(prompt_rows),
+        "solver_solved_prompts": len(solved_rows),
+        "stage6_rows": len(rows),
+    }
+    (directory / "rejection-stage6-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    volume.commit()
+    return result
+
+
+@app.function(image=hopper_image, cpu=4, memory=8192, volumes={"/mnt/halo": volume}, timeout=60 * 60, retries=0, max_containers=1)
+def prepare_stage6(confirm: str, run_id: str):
+    return prepare_stage6_impl(confirm, run_id)
+
+
 def train_rejection_stage_impl(confirm, run_id, seed, max_steps, variant, stage="stage2"):
     require_confirm(confirm)
     if seed != 42:
@@ -772,7 +850,7 @@ def train_rejection_stage_impl(confirm, run_id, seed, max_steps, variant, stage=
     if not rejection_path.exists():
         raise FileNotFoundError(f"{stage} requires rejection sampling first.")
     rejection = json.loads(rejection_path.read_text(encoding="utf-8"))
-    if stage in {"stage4", "stage5"}:
+    if stage in {"stage4", "stage5", "stage6"}:
         merged = Path(rejection.get("source_checkpoint", ""))
     else:
         merged = directory / ("merged" if stage == "stage2" else "merged-stage2")
@@ -830,6 +908,8 @@ def evaluate_impl(
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage4", "merged-stage4"))
     elif model_path == "stage5":
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage5", "merged-stage5"))
+    elif model_path == "stage6":
+        resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage6", "merged-stage6"))
     elif model_path == "soup345":
         resolved_model = str(directory / "merged-soup345")
     else:
@@ -868,7 +948,7 @@ def evaluate_impl(
                     "exact": text.strip() == row["answer"].strip(),
                 }
             )
-    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "soup345", "adapter", "merged"} else "trained"
+    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "stage6", "soup345", "adapter", "merged"} else "trained"
     result = {
         "run_id": run_id,
         "label": label,
@@ -1006,6 +1086,19 @@ def train_stage5_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: 
 
 
 TRAIN_STAGE5_FUNCTIONS = {"lora-ep2": train_stage5_lora_ep2, "lora-ep2-b200": train_stage5_lora_ep2_b200}
+
+
+@train_function(hopper_image, "H200:2", 2 * 60 * 60)
+def train_stage6_lora_ep2(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2", stage="stage6")
+
+
+@train_function(blackwell_image, "B200:2", 2 * 60 * 60)
+def train_stage6_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2-b200", stage="stage6")
+
+
+TRAIN_STAGE6_FUNCTIONS = {"lora-ep2": train_stage6_lora_ep2, "lora-ep2-b200": train_stage6_lora_ep2_b200}
 
 @app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=60 * 60, retries=0, max_containers=1)
 def evaluate_b200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str):
@@ -1278,7 +1371,7 @@ def diagnose_eval_impl(confirm, run_id):
     labels = {}
     paired = Counter()
     records_by_label = {}
-    for label in ("stage3", "stage4", "stage5", "soup345"):
+    for label in ("stage3", "stage4", "stage5", "stage6", "soup345"):
         records = []
         for seed in (42, 43, 44):
             path = directory / "eval" / f"{label}-seed{seed}-predictions.jsonl"
@@ -1440,6 +1533,14 @@ def main(
         result = TRAIN_STAGE5_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage5":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "stage5")
+    elif mode == "prepare-stage6":
+        result = prepare_stage6.remote(confirm, run_id)
+    elif mode == "train-stage6":
+        if variant not in TRAIN_STAGE6_FUNCTIONS:
+            raise ValueError("train-stage6 requires lora-ep2 or lora-ep2-b200")
+        result = TRAIN_STAGE6_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
+    elif mode == "eval-stage6":
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage6")
     elif mode == "make-soup345":
         result = make_soup345.remote(confirm, run_id)
     elif mode == "eval-soup345":
