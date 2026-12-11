@@ -159,11 +159,11 @@ modal run modal_app.py --mode eval-stage4 --confirm SPEND --run-id santa-rsi-v1 
 modal run modal_app.py --mode merge-stage4 --confirm SPEND --run-id santa-rsi-v1
 ```
 
-Adopt stage 4 only if 3-seed total beats the best prior stage. `upload-hf` prefers merged-stage8 when present, then merged-stage7, then merged-stage4.
+Adopt stage 4 only if 3-seed total beats the best prior stage. `upload-hf` prefers merged-moonshot when present, then merged-stage8, merged-stage7, then merged-stage4.
 
 ## 9. Upload merged model and dataset to Hugging Face
 
-Run only after the adopted stage merge completes (`merge-stage8` for the adopted stage8 checkpoint; until then stage7 remains the published HF checkpoint). The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
+Run only after the adopted checkpoint merge and soup decision complete (`merge-moonshot` for the adopted moonshot checkpoint; until upload, stage8 remains the published HF checkpoint). Hold upload until the soup-moonshot probe is decided. The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
 
 Windows cmd, private first:
 
@@ -174,7 +174,7 @@ set MODAL_IMAGE_BUILDER_VERSION=2025.06
 modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --model-repo <owner>/gemma4-santa-synthetic-rsi --dataset-repo <owner>/santa-synthetic-register-trajectories
 ```
 
-Check both repos on Hugging Face, then publish by rerunning with `--public` appended. The model card reports adopted stage 8 at 98/384 held-out solved, stage 7 at 95/384, stage 3 at 89/384, and the non-adopted stage 4/5/soup345/stage6 candidates; the dataset card states synthetic puzzles only, with no Santa scored or practice puzzles. If a target repo already exists and is public, a private upload refuses instead of silently publishing into it.
+Check both repos on Hugging Face, then publish by rerunning with `--public` appended. The model card reports adopted moonshot at 102/384 held-out solved, soup78 at 99/384, stage 8 at 98/384, stage 7 at 95/384, stage 3 at 89/384, the unreached >120/384 target, and the non-adopted stage 4/5/soup345/stage6 candidates; the dataset card states synthetic puzzles only, with no Santa scored or practice puzzles. If a target repo already exists and is public, a private upload refuses instead of silently publishing into it.
 
 ## 8d. Stage 7 preference-weighted SFT (adopted)
 
@@ -215,7 +215,7 @@ modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --
 
 Confirm the upload result `merged` ends with `merged-stage8` and `private` is false.
 
-## 8f. Soup78 cheap probe (pending; candidate only)
+## 8f. Soup78 cheap probe (99/384; superseded by moonshot)
 
 Stage 8 improved on stage 7 only 95 -> 98/384, with paired churn
 (stage8-only 21, stage7-only 18): incomplete fell 42 -> 34 and
@@ -242,7 +242,7 @@ modal run modal_app.py --mode eval-soup78 --confirm SPEND --run-id santa-rsi-v1 
 modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
 ```
 
-## 8g. Compressed moonshot from soup78 (pending; candidate only)
+## 8g. Compressed moonshot from soup78 (adopted 102/384; HF upload pending)
 
 Soup78 scored 33/33/33 = 99/384, above stage8 at 98/384, with
 max-target >1000 solved recovering 20 -> 24. The approved compressed
@@ -264,10 +264,17 @@ DPO. Prepare reports per-stratum unique solved and preference-pair
 prompts and returns `ready_for_moonshot` only with at least 64 large
 pair prompts, at least 128 total pair prompts, and hard gold replay.
 Training keeps LoRA r64 attention-only at LR 5e-05 for at most 48
-steps on `lora-ep2`. Adopt moonshot only if the 3-seed total is
-greater than soup78 at 99/384; greater than 120/384 is the target, not
-a promise. Moonshot is candidate-only and is never an `upload-hf`
-preference. After all three evals, `diagnose-eval` includes the
+steps on `lora-ep2`. Moonshot scored 32/35/35 = 102/384, greater than soup78 at
+99/384, and is adopted; greater than 120/384 was the target and was
+not reached. Diagnosis versus soup78: too-many-steps 197 -> 174,
+format 38 -> 36, medium-target solved 48 -> 52, large-target solved
+24 -> 26, small-target solved 27 -> 24, valid-but-incomplete
+30 -> 54, unsolved hitting two targets 100 -> 116, paired
+moonshot-only 23 / soup78-only 20. `merge-moonshot` validates the
+adapter base as `merged-candidate-soup78` and writes
+`merged-moonshot`, after which `upload-hf` prefers it and requires
+stage7, stage8, and moonshot train data. Hold upload until the
+soup-moonshot probe below is decided. After all three evals, `diagnose-eval` includes the
 `moonshot` label and `paired_soup78_moonshot`. Check Modal credit
 before sampling: 8192 generations is about twice the stage8 sampling
 load, with a 4-hour timeout guard.
@@ -286,3 +293,32 @@ modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v
 ```
 
 Train only if `prepare-moonshot` returns `ready_for_moonshot`.
+
+
+## 8h. Soup-moonshot probe (candidate only; decide before upload)
+
+After `merge-moonshot`, equal-weight average
+`merged-candidate-soup78` and `merged-moonshot` into
+`merged-candidate-soup-moonshot`. This candidate is never an
+`upload-hf` preference. Adopt it only if the 3-seed total is greater
+than moonshot at 102/384; otherwise upload merged-moonshot. Run the
+probe and diagnosis before upload so the published checkpoint is the
+winner.
+
+```bat
+modal run modal_app.py --mode merge-moonshot --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode make-soup-moonshot --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode eval-soup-moonshot --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-soup-moonshot --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-soup-moonshot --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
+```
+
+Only after that decision, if moonshot remains the winner:
+
+```bat
+modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --model-repo raylao/gemma4-santa-synthetic-rsi --dataset-repo raylao/santa-synthetic-register-trajectories --public
+```
+
+Confirm the upload result `merged` ends with `merged-moonshot` and
+`private` is false.

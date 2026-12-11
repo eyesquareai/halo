@@ -1,18 +1,24 @@
 {
-  "checkpoint": "checkpoint-stage8/checkpoint-24",
+  "checkpoint": "checkpoint-moonshot/checkpoint-48",
   "eval": {
-    "adopted_stage": "stage8",
-    "adoption_status": "adopted_pending_hf_upload",
+    "adopted_stage": "moonshot",
+    "adoption_status": "adopted_pending_hf_upload_soup_moonshot_probe_pending",
     "base_solved": 6,
     "base_solved_rate": 0.015625,
     "decoding": "greedy",
     "exact_rate": 0.0,
     "hardware": "H200",
+    "moonshot_solved": 102,
+    "moonshot_solved_rate": 0.265625,
+    "moonshot_target_reached": false,
+    "moonshot_target_solved": 120,
     "rows_per_seed": 128,
     "seeds": [
       {
         "base_solved": 3,
+        "moonshot_solved": 32,
         "seed": 42,
+        "soup78_solved": 33,
         "stage1_solved": 22,
         "stage2_solved": 22,
         "stage3_solved": 34,
@@ -21,7 +27,9 @@
       },
       {
         "base_solved": 2,
+        "moonshot_solved": 35,
         "seed": 43,
+        "soup78_solved": 33,
         "stage1_solved": 16,
         "stage2_solved": 29,
         "stage3_solved": 29,
@@ -30,7 +38,9 @@
       },
       {
         "base_solved": 1,
+        "moonshot_solved": 35,
         "seed": 44,
+        "soup78_solved": 33,
         "stage1_solved": 22,
         "stage2_solved": 21,
         "stage3_solved": 26,
@@ -38,6 +48,8 @@
         "stage8_solved": 30
       }
     ],
+    "soup78_solved": 99,
+    "soup78_solved_rate": 0.2578125,
     "stage1_solved": 60,
     "stage1_solved_rate": 0.15625,
     "stage2_solved": 72,
@@ -54,7 +66,12 @@
   "run_id": "santa-rsi-v1",
   "training": {
     "hardware": "H200:2",
-    "method": "LoRA trajectory SFT + two verifier rejection sampling rounds + replay stage2/stage3 LoRA + stage7 preference-weighted SFT (not DPO) from merged stage3 + stage8 fresh preference-weighted SFT (not DPO) from merged stage7",
+    "method": "LoRA trajectory SFT + two verifier rejection sampling rounds + replay stage2/stage3 LoRA + stage7 preference-weighted SFT (not DPO) from merged stage3 + stage8 fresh preference-weighted SFT (not DPO) from merged stage7 + soup78 equal-weight average of merged stage7/stage8 + compressed moonshot stratified magnitude- and step-weighted preference SFT (not DPO) from soup78",
+    "moonshot_base_checkpoint": "merged-candidate-soup78",
+    "moonshot_method": "stratified_magnitude_step_weighted_preference_sft_not_dpo",
+    "moonshot_sample_prompts": 2048,
+    "moonshot_samples_per_prompt": 4,
+    "moonshot_steps": 48,
     "non_adopted_candidates": {
       "soup345_solved": 89,
       "stage4_solved": 82,
@@ -74,6 +91,11 @@
       "unique_solved": 384
     },
     "seed": 42,
+    "soup78_method": "equal_weight_checkpoint_average",
+    "soup78_sources": [
+      "merged-stage7",
+      "merged-stage8"
+    ],
     "stage1_steps": 120,
     "stage2_rows": 1052,
     "stage2_steps": 24,
