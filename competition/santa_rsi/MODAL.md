@@ -214,3 +214,30 @@ modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --
 ```
 
 Confirm the upload result `merged` ends with `merged-stage8` and `private` is false.
+
+## 8f. Soup78 cheap probe (pending; candidate only)
+
+Stage 8 improved on stage 7 only 95 -> 98/384, with paired churn
+(stage8-only 21, stage7-only 18): incomplete fell 42 -> 34 and
+arithmetic mismatch 18 -> 13, but too-many-steps rose 184 -> 195 and
+solved rows with max target >1000 fell 25 -> 20, while <=100 gains
+carried the net improvement. Before another training iteration, this
+probe equal-weight averages `merged-stage7` and `merged-stage8` into
+`merged-candidate-soup78` to test whether the two checkpoints'
+complementary wins combine. It requires both merged checkpoints
+(`merge-stage7` and `merge-stage8` first), writes only the candidate
+directory, and is never an `upload-hf` preference. Adopt soup78 only
+if the 3-seed total is greater than stage 8 at 98/384; otherwise
+stage 8 remains adopted. After all three evals, `diagnose-eval`
+includes the `soup78` label and `paired_stage8_soup78`.
+
+```bat
+git pull origin work
+cd competition\santa_rsi
+set MODAL_IMAGE_BUILDER_VERSION=2025.06
+modal run modal_app.py --mode make-soup78 --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode eval-soup78 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-soup78 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-soup78 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
+```

@@ -1185,6 +1185,8 @@ def evaluate_impl(
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage8", "merged-stage8"))
     elif model_path == "soup345":
         resolved_model = str(directory / "merged-soup345")
+    elif model_path == "soup78":
+        resolved_model = str(directory / "merged-candidate-soup78")
     else:
         resolved_model = model_path
     model, tokenizer, base_model = load_model(resolved_model)
@@ -1221,7 +1223,7 @@ def evaluate_impl(
                     "exact": text.strip() == row["answer"].strip(),
                 }
             )
-    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "stage6", "stage7", "stage8", "soup345", "adapter", "merged"} else "trained"
+    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "stage6", "stage7", "stage8", "soup345", "soup78", "adapter", "merged"} else "trained"
     result = {
         "run_id": run_id,
         "label": label,
@@ -1442,30 +1444,15 @@ def merge_adapter(confirm: str, run_id: str, checkpoint_subdir: str = "checkpoin
     return {"run_id": run_id, "adapter": str(checkpoint), "merged": str(merged), "status": "complete"}
 
 
-@app.function(image=hopper_image, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=2 * 60 * 60, retries=0, max_containers=1)
-def make_soup345(confirm: str, run_id: str):
-    require_confirm(confirm)
+def average_merged_models(sources, output, require_identical_keys=False):
     import shutil
 
     from safetensors import safe_open
     from safetensors.torch import save_file
 
-    directory = run_dir(run_id)
-    sources = [directory / "merged-stage3"]
-    for stage in ("stage4", "stage5"):
-        candidate = directory / f"merged-candidate-{stage}"
-        if not (candidate / "config.json").exists():
-            checkpoint = latest_checkpoint(run_id, f"checkpoint-{stage}", f"merged-candidate-{stage}")
-            if not (checkpoint / "adapter_config.json").exists():
-                raise ValueError(f"Latest {stage} checkpoint is not a LoRA adapter: {checkpoint}")
-            command = ["python", "scripts/after_training/merge_peft_adapters.py", "--adapter_dir", str(checkpoint), "--output_dir", str(candidate), "--streaming", "--base_revision", MODEL_REVISION]
-            subprocess.run(command, cwd="/workspace", check=True)
-        sources.append(candidate)
     for source in sources:
         if not (source / "config.json").exists():
             raise FileNotFoundError(f"Missing soup source: {source}")
-    output = directory / "merged-soup345"
-    output.mkdir(parents=True, exist_ok=True)
     shard_names = sorted(path.name for path in sources[0].glob("*.safetensors"))
     if not shard_names:
         raise FileNotFoundError(f"No safetensors shards in {sources[0]}")
@@ -1481,6 +1468,9 @@ def make_soup345(confirm: str, run_id: str):
                 location[key] = shard_name
         locations.append(location)
     differing_keys = sorted(key for key in set.union(*(set(location) for location in locations)) if sum(key in location for location in locations) != len(sources))
+    if require_identical_keys and differing_keys:
+        raise ValueError(f"Soup sources have differing tensor keys: {differing_keys[:8]}")
+    output.mkdir(parents=True, exist_ok=True)
     for shard_name in shard_names:
         reference = safe_open(str(sources[0] / shard_name), framework="pt", device="cpu")
         averaged = {}
@@ -1490,6 +1480,8 @@ def make_soup345(confirm: str, run_id: str):
                 if key in location:
                     handle = safe_open(str(source / location[key]), framework="pt", device="cpu")
                     tensors.append(handle.get_tensor(key))
+            if any(tensor.shape != tensors[0].shape for tensor in tensors[1:]):
+                raise ValueError(f"Soup tensor shape differs for {key}")
             total = None
             for tensor in tensors:
                 total = tensor.float() if total is None else total + tensor.float()
@@ -1498,8 +1490,41 @@ def make_soup345(confirm: str, run_id: str):
     for path in sources[0].iterdir():
         if path.is_file() and path.suffix != ".safetensors":
             shutil.copy2(path, output / path.name)
+    return differing_keys
+
+
+@app.function(image=hopper_image, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=2 * 60 * 60, retries=0, max_containers=1)
+def make_soup345(confirm: str, run_id: str):
+    require_confirm(confirm)
+    directory = run_dir(run_id)
+    sources = [directory / "merged-stage3"]
+    for stage in ("stage4", "stage5"):
+        candidate = directory / f"merged-candidate-{stage}"
+        if not (candidate / "config.json").exists():
+            checkpoint = latest_checkpoint(run_id, f"checkpoint-{stage}", f"merged-candidate-{stage}")
+            if not (checkpoint / "adapter_config.json").exists():
+                raise ValueError(f"Latest {stage} checkpoint is not a LoRA adapter: {checkpoint}")
+            command = ["python", "scripts/after_training/merge_peft_adapters.py", "--adapter_dir", str(checkpoint), "--output_dir", str(candidate), "--streaming", "--base_revision", MODEL_REVISION]
+            subprocess.run(command, cwd="/workspace", check=True)
+        sources.append(candidate)
+    output = directory / "merged-soup345"
+    differing_keys = average_merged_models(sources, output)
     volume.commit()
     return {"run_id": run_id, "sources": [str(source) for source in sources], "merged": str(output), "differing_keys": differing_keys, "status": "complete"}
+
+
+@app.function(image=hopper_image, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=2 * 60 * 60, retries=0, max_containers=1)
+def make_soup78(confirm: str, run_id: str):
+    require_confirm(confirm)
+    directory = run_dir(run_id)
+    sources = [directory / "merged-stage7", directory / "merged-stage8"]
+    for source in sources:
+        if not (source / "config.json").exists():
+            raise FileNotFoundError(f"Soup78 requires {source.name}; run its merge mode first.")
+    output = directory / "merged-candidate-soup78"
+    differing_keys = average_merged_models(sources, output, require_identical_keys=True)
+    volume.commit()
+    return {"run_id": run_id, "sources": [str(source) for source in sources], "weights": [0.5, 0.5], "merged": str(output), "differing_keys": differing_keys, "adoption_bar": ">98/384", "status": "candidate_probe_only"}
 
 
 MODEL_CARD = """---
@@ -1715,7 +1740,11 @@ def diagnose_eval_impl(confirm, run_id):
     labels = {}
     paired = Counter()
     records_by_label = {}
-    for label in ("stage3", "stage4", "stage5", "stage6", "soup345", "stage7", "stage8"):
+    soup78_paths = [directory / "eval" / f"soup78-seed{seed}-predictions.jsonl" for seed in (42, 43, 44)]
+    if any(path.exists() for path in soup78_paths) and not all(path.exists() for path in soup78_paths):
+        raise FileNotFoundError("Incomplete soup78 eval predictions; run eval-soup78 for seeds 42, 43 and 44 first.")
+    diagnose_labels = ("stage3", "stage4", "stage5", "stage6", "soup345", "stage7", "stage8") + (("soup78",) if all(path.exists() for path in soup78_paths) else ())
+    for label in diagnose_labels:
         records = []
         for seed in (42, 43, 44):
             path = directory / "eval" / f"{label}-seed{seed}-predictions.jsonl"
@@ -1762,6 +1791,14 @@ def diagnose_eval_impl(confirm, run_id):
         key = "both_solved" if stage7["solved"] and stage8["solved"] else "stage7_only" if stage7["solved"] else "stage8_only" if stage8["solved"] else "neither"
         paired_stage8[key] += 1
     result = {"run_id": run_id, "labels": labels, "paired_stage3_stage4": dict(paired), "paired_stage3_stage5": dict(paired_stage5), "paired_stage3_soup345": dict(paired_soup), "paired_stage3_stage6": dict(paired_stage6), "paired_stage3_stage7": dict(paired_stage7), "paired_stage7_stage8": dict(paired_stage8)}
+    if "soup78" in records_by_label:
+        if len(records_by_label["soup78"]) != len(records_by_label["stage8"]) or any(soup["starts"] != stage8["starts"] or soup["targets"] != stage8["targets"] for stage8, soup in zip(records_by_label["stage8"], records_by_label["soup78"])):
+            raise ValueError("Soup78 eval predictions do not align with stage8 eval rows.")
+        paired_soup78 = Counter()
+        for stage8, soup in zip(records_by_label["stage8"], records_by_label["soup78"]):
+            key = "both_solved" if stage8["solved"] and soup["solved"] else "stage8_only" if stage8["solved"] else "soup78_only" if soup["solved"] else "neither"
+            paired_soup78[key] += 1
+        result["paired_stage8_soup78"] = dict(paired_soup78)
     (directory / "eval" / "diagnosis-stage3-stage4.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     volume.commit()
     return result
@@ -1824,6 +1861,8 @@ def main(
                     "train_stage8": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, from merged-stage7, LR 5e-05, at most {MAX_STAGE8_STEPS} steps",
                     "eval_stage8": f"1x {hardware}, {eval_n} rows, same greedy protocol; adopted at 98/384, above stage7 95/384",
                     "merge_stage8": "CPU streaming merge of checkpoint-stage8 adapter onto its declared merged-stage7 base, writing merged-stage8",
+                    "make_soup78": "CPU equal-weight average of merged-stage7 and merged-stage8 into merged-candidate-soup78; candidate probe only, never an upload preference",
+                    "eval_soup78": f"1x {hardware}, {eval_n} rows, same greedy protocol; adopt only above stage8 98/384",
                     "retries": 0,
                     "max_containers": 1,
                 },
@@ -1933,6 +1972,10 @@ def main(
         result = make_soup345.remote(confirm, run_id)
     elif mode == "eval-soup345":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "soup345")
+    elif mode == "make-soup78":
+        result = make_soup78.remote(confirm, run_id)
+    elif mode == "eval-soup78":
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "soup78")
     else:
-        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, eval-stage5, prepare-stage6, train-stage6, eval-stage6, prepare-stage7, train-stage7, eval-stage7, merge-stage7, sample-stage8, prepare-stage8, train-stage8, eval-stage8, merge-stage8, make-soup345, or eval-soup345")
+        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, eval-stage5, prepare-stage6, train-stage6, eval-stage6, prepare-stage7, train-stage7, eval-stage7, merge-stage7, sample-stage8, prepare-stage8, train-stage8, eval-stage8, merge-stage8, make-soup345, eval-soup345, make-soup78, or eval-soup78")
     print(json.dumps(result, indent=2))
