@@ -226,7 +226,7 @@ Artifacts and links:
 - Writeup: https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeup
 - X post: https://x.com/LaoRay4/status/2131027352218128619
 
-Publication status: moonshot is adopted, merged, and published at 102/384 as merged-moonshot (private: false); soup-moonshot was rejected at 96/384.
+Publication status: moonshot is adopted, merged, and published at 102/384 as merged-moonshot (private: false); soup-moonshot was rejected at 96/384. A stage9 completion-focused candidate from merged-moonshot is prepared but pending and not adopted; it replaces moonshot only if its 3-seed greedy total exceeds 102/384.
 
 ## Data boundary and safety
 

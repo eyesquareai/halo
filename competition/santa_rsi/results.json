@@ -114,5 +114,19 @@
     "stage8_method": "preference_weighted_sft_not_dpo",
     "stage8_steps": 24,
     "variant": "lora-ep2"
+  },
+  "stage9_candidate": {
+    "status": "pending_not_adopted",
+    "source_checkpoint": "merged-moonshot",
+    "adoption_bar": ">102/384",
+    "sample_prompts": 2048,
+    "samples_per_prompt": 4,
+    "stratum_quotas": {
+      "small": 410,
+      "mid": 819,
+      "large": 819
+    },
+    "chosen_max_steps": 8,
+    "train_steps_cap": 48
   }
 }

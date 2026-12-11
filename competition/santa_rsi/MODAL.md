@@ -325,3 +325,47 @@ modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --
 
 Confirm the upload result `merged` ends with `merged-moonshot` and
 `private` is false.
+
+## 8i. Stage 9 completion-focused candidate (pending, not adopted)
+
+Stage 9 branches from the adopted `merged-moonshot` checkpoint to target
+moonshot's completion trade-off: valid-but-incomplete programs rose
+30 -> 54 versus soup78 and 116 unsolved eval rows hit two of three
+targets. Sampling is fixed to 2048 fresh identity-disjoint prompts x 4
+candidates (1 greedy + 3 sampled at temperature 0.7), stratified by max
+target into small <=100 / mid 101-1000 / large >1000 quotas of
+410/819/819. Known train/eval identities and previously sampled
+candidate identities, including moonshot candidates, are excluded.
+`prepare-stage9` keeps the shortest verifier-solved chosen trajectory
+with at most 8 steps, unlike moonshot's 7-step cap. High weight
+requires a same-prompt near-miss whose valid prefix hits at least two
+targets: magnitude weight small x1 / mid x2 / large x3, times step
+factor x2 for <=7 steps or x1 for 8 steps, capped at 6 repeats.
+Non-pair chosen trajectories are x1; unsolved gold replay is x1 and
+capped at the chosen-prompt count; rejected near-miss trajectories are
+counted and explicitly excluded. This is preference-weighted SFT, not
+DPO. Prepare returns `ready_for_stage9` only with at least 64 large
+pair prompts, at least 128 total pair prompts, and hard gold replay.
+Training keeps LoRA r64 attention-only at LR 5e-05 for at most 48
+steps on `lora-ep2`. Stage 9 is a candidate only: adopt it only if the
+3-seed greedy total is greater than moonshot at 102/384. `merge-stage9`
+writes `merged-candidate-stage9` and is never an `upload-hf`
+preference until that bar is passed and packaging is updated. Check
+Modal credit before sampling: 8192 generations, 4-hour timeout guard.
+
+```bat
+git pull origin work
+cd competition\santa_rsi
+set MODAL_IMAGE_BUILDER_VERSION=2025.06
+modal run modal_app.py --mode sample-stage9 --confirm SPEND --run-id santa-rsi-v1 --seed 20261214 --sample-prompts 2048 --samples-per-prompt 4 --temperature 0.7 --curriculum stratified --hardware H200
+modal run modal_app.py --mode prepare-stage9 --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode train-stage9 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 48 --variant lora-ep2
+modal run modal_app.py --mode eval-stage9 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage9 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage9 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
+```
+
+Train only if `prepare-stage9` returns `ready_for_stage9`. Do not run
+`merge-stage9` or `upload-hf` for stage 9 unless the total exceeds
+102/384.
