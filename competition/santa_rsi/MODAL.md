@@ -241,3 +241,48 @@ modal run modal_app.py --mode eval-soup78 --confirm SPEND --run-id santa-rsi-v1 
 modal run modal_app.py --mode eval-soup78 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
 modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
 ```
+
+## 8g. Compressed moonshot from soup78 (pending; candidate only)
+
+Soup78 scored 33/33/33 = 99/384, above stage8 at 98/384, with
+max-target >1000 solved recovering 20 -> 24. The approved compressed
+moonshot branches from `merged-candidate-soup78` and changes the data
+distribution rather than the model recipe: fresh identity-disjoint
+sampling is fixed to 2048 prompts x 4 candidates (1 greedy + 3 sampled
+at temperature 0.7), stratified by max target into small <=100 /
+mid 101-1000 / large >1000 quotas of 410/819/819 (about 20/40/40).
+Known train/eval identities and previously sampled candidate identities
+are excluded. `prepare-moonshot` keeps only the shortest
+verifier-solved chosen trajectory with at most 7 steps. High weight
+requires a same-prompt near-miss whose valid prefix hits at least two
+targets: magnitude weight small x1 / mid x2 / large x3, times step
+factor x2 for <=6 steps or x1 for 7 steps, capped at 6 repeats.
+Non-pair chosen trajectories are x1; unsolved gold replay is x1 and
+capped at the chosen-prompt count; rejected near-miss trajectories are
+counted and explicitly excluded. This is preference-weighted SFT, not
+DPO. Prepare reports per-stratum unique solved and preference-pair
+prompts and returns `ready_for_moonshot` only with at least 64 large
+pair prompts, at least 128 total pair prompts, and hard gold replay.
+Training keeps LoRA r64 attention-only at LR 5e-05 for at most 48
+steps on `lora-ep2`. Adopt moonshot only if the 3-seed total is
+greater than soup78 at 99/384; greater than 120/384 is the target, not
+a promise. Moonshot is candidate-only and is never an `upload-hf`
+preference. After all three evals, `diagnose-eval` includes the
+`moonshot` label and `paired_soup78_moonshot`. Check Modal credit
+before sampling: 8192 generations is about twice the stage8 sampling
+load, with a 4-hour timeout guard.
+
+```bat
+git pull origin work
+cd competition\santa_rsi
+set MODAL_IMAGE_BUILDER_VERSION=2025.06
+modal run modal_app.py --mode sample-moonshot --confirm SPEND --run-id santa-rsi-v1 --seed 20261213 --sample-prompts 2048 --samples-per-prompt 4 --temperature 0.7 --curriculum stratified --hardware H200
+modal run modal_app.py --mode prepare-moonshot --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode train-moonshot --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 48 --variant lora-ep2
+modal run modal_app.py --mode eval-moonshot --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-moonshot --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-moonshot --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
+```
+
+Train only if `prepare-moonshot` returns `ready_for_moonshot`.

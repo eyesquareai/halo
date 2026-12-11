@@ -22,6 +22,14 @@ MAX_STAGE5_STEPS = 80
 MAX_STAGE6_STEPS = 80
 MAX_STAGE7_STEPS = 80
 MAX_STAGE8_STEPS = 80
+MAX_MOONSHOT_STEPS = 48
+MOONSHOT_SAMPLE_PROMPTS = 2048
+MOONSHOT_SAMPLES_PER_PROMPT = 4
+MOONSHOT_GENERATIONS = 8192
+MOONSHOT_STRATUM_QUOTAS = {"small": 410, "mid": 819, "large": 819}
+MOONSHOT_MAGNITUDE_WEIGHTS = {"small": 1, "mid": 2, "large": 3}
+MIN_MOONSHOT_LARGE_PAIRS = 64
+MIN_MOONSHOT_TOTAL_PAIRS = 128
 MIN_PREFIX_ROWS = 64
 MIN_REJECTION_SOLVED = 64
 SATURATION_SOLVED_RATE = 0.80
@@ -184,7 +192,7 @@ pad_token: {pad_token}
 
 
 def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8", smoke=False, train_rows_override=None, model_path=MODEL_ID, checkpoint_subdir="checkpoint", learning_rate=None, stage="stage1"):
-    step_cap = MAX_STAGE8_STEPS if stage == "stage8" else MAX_STAGE7_STEPS if stage == "stage7" else MAX_STAGE6_STEPS if stage == "stage6" else MAX_STAGE5_STEPS if stage == "stage5" else MAX_STAGE4_STEPS if stage == "stage4" else MAX_STAGE3_STEPS if stage == "stage3" else MAX_STAGE2_STEPS if stage == "stage2" else MAX_TRAIN_STEPS
+    step_cap = MAX_MOONSHOT_STEPS if stage == "moonshot" else MAX_STAGE8_STEPS if stage == "stage8" else MAX_STAGE7_STEPS if stage == "stage7" else MAX_STAGE6_STEPS if stage == "stage6" else MAX_STAGE5_STEPS if stage == "stage5" else MAX_STAGE4_STEPS if stage == "stage4" else MAX_STAGE3_STEPS if stage == "stage3" else MAX_STAGE2_STEPS if stage == "stage2" else MAX_TRAIN_STEPS
     if max_steps < 1 or max_steps > step_cap:
         raise ValueError(f"max_steps must be between 1 and {step_cap}.")
     started = time.time()
@@ -1029,6 +1037,282 @@ def prepare_stage8(confirm: str, run_id: str):
     return prepare_stage8_impl(confirm, run_id)
 
 
+def magnitude_stratum(targets):
+    maximum = max(targets)
+    if maximum <= 100:
+        return "small"
+    if maximum <= 1000:
+        return "mid"
+    return "large"
+
+
+def generate_moonshot_prompts(seed, seen):
+    import random
+
+    from santa_synthetic import make_puzzle
+
+    rng = random.Random(seed)
+    quotas = dict(MOONSHOT_STRATUM_QUOTAS)
+    rows = []
+    while any(quotas.values()):
+        puzzle = make_puzzle(rng)
+        if puzzle is None or puzzle["identity"] in seen:
+            continue
+        stratum = magnitude_stratum(puzzle["targets"])
+        if quotas[stratum] == 0:
+            continue
+        quotas[stratum] -= 1
+        seen.add(puzzle["identity"])
+        rows.append({**puzzle, "stratum": stratum})
+    random.Random(seed + 1).shuffle(rows)
+    return rows
+
+
+def answer_step_count(answer):
+    lines = [line.strip() for line in answer.strip().splitlines() if line.strip()]
+    return len(lines) - 1 if lines and lines[-1] == "DONE" else len(lines)
+
+
+def build_moonshot_rows(prompt_rows, candidates_by_prompt, seed):
+    import random
+
+    from santa_synthetic import verify_answer
+
+    if len(prompt_rows) != len(candidates_by_prompt):
+        raise ValueError("Moonshot prompt and candidate counts differ.")
+    strata = {
+        name: {
+            "prompts": 0,
+            "unique_solved_prompts": 0,
+            "chosen_prompts": 0,
+            "preference_pair_prompts": 0,
+            "weighted_chosen_rows": 0,
+            "hard_gold_prompts": 0,
+        }
+        for name in MOONSHOT_STRATUM_QUOTAS
+    }
+    chosen = []
+    hard_candidates = []
+    rejected_near_misses = 0
+    rejected_answers = set()
+    for row, candidates in zip(prompt_rows, candidates_by_prompt):
+        stratum = magnitude_stratum(row["targets"])
+        strata[stratum]["prompts"] += 1
+        solved = []
+        near_miss_hits = 0
+        for candidate in candidates:
+            answer = candidate.strip()
+            if verify_answer(row["starts"], row["targets"], answer):
+                if answer not in solved:
+                    solved.append(answer)
+                continue
+            prefix = valid_prefix(row, candidate)
+            if prefix is not None and len(prefix[0]) >= 2:
+                near_miss_hits = max(near_miss_hits, len(prefix[0]))
+                rejected_near_misses += 1
+                rejected_answers.add((row["identity"], answer))
+        if solved:
+            strata[stratum]["unique_solved_prompts"] += 1
+        eligible = [answer for answer in solved if answer_step_count(answer) <= 7]
+        if not eligible:
+            if not solved:
+                hard_candidates.append((near_miss_hits, MOONSHOT_MAGNITUDE_WEIGHTS[stratum], max(row["targets"]), row["identity"], row))
+            continue
+        answer = min(eligible, key=lambda text: (answer_step_count(text), text))
+        steps = answer_step_count(answer)
+        pair = near_miss_hits >= 2
+        if pair:
+            weight = MOONSHOT_MAGNITUDE_WEIGHTS[stratum] * (2 if steps <= 6 else 1)
+            weight = min(weight, 6)
+            strata[stratum]["preference_pair_prompts"] += 1
+        else:
+            weight = 1
+        strata[stratum]["chosen_prompts"] += 1
+        strata[stratum]["weighted_chosen_rows"] += weight
+        chosen.append(({**row, "answer": answer, "source": "moonshot_preference_weighted_chosen"}, weight))
+    hard_candidates.sort(key=lambda item: (-item[0], -item[1], -item[2], item[3]))
+    hard_gold = [item[4] for item in hard_candidates[: len(chosen)]]
+    for row in hard_gold:
+        strata[magnitude_stratum(row["targets"])]["hard_gold_prompts"] += 1
+    rows = []
+    for row, weight in chosen:
+        rows.extend([dict(row)] * weight)
+    rows.extend(dict(row, source="moonshot_hard_gold_replay") for row in hard_gold)
+    if any((row["identity"], row["answer"].strip()) in rejected_answers for row in rows):
+        raise ValueError("Rejected near-miss trajectory leaked into moonshot SFT rows.")
+    random.Random(seed).shuffle(rows)
+    stats = {
+        "strata": strata,
+        "unique_solved_prompts": sum(item["unique_solved_prompts"] for item in strata.values()),
+        "chosen_prompts": sum(item["chosen_prompts"] for item in strata.values()),
+        "preference_pair_prompts": sum(item["preference_pair_prompts"] for item in strata.values()),
+        "large_preference_pair_prompts": strata["large"]["preference_pair_prompts"],
+        "rejected_near_miss_candidates_excluded": rejected_near_misses,
+        "hard_gold_prompts": len(hard_gold),
+        "moonshot_rows": len(rows),
+    }
+    return rows, stats
+
+
+def sample_moonshot_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum):
+    require_confirm(confirm)
+    if sample_prompts != MOONSHOT_SAMPLE_PROMPTS or samples_per_prompt != MOONSHOT_SAMPLES_PER_PROMPT or temperature != 0.7 or curriculum != "stratified":
+        raise ValueError("Moonshot sampling is fixed to 2048 stratified prompts x 4 candidates at temperature 0.7.")
+    directory = run_dir(run_id)
+    resolved_model = str(directory / "merged-candidate-soup78")
+    if not (Path(resolved_model) / "config.json").exists():
+        raise FileNotFoundError("Moonshot sampling requires merged-candidate-soup78; run --mode make-soup78 first.")
+    import torch
+
+    from santa_synthetic import known_identities, verify_answer
+
+    started = time.time()
+    torch.manual_seed(seed)
+    model, tokenizer, base_model = load_model(resolved_model)
+    seen = known_identities()
+    data_dir = directory / "data"
+    if data_dir.exists():
+        for candidate_path in data_dir.glob("*candidates.jsonl"):
+            if candidate_path.name == "moonshot-candidates.jsonl":
+                continue
+            for line in candidate_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    identity = json.loads(line).get("identity")
+                    if identity:
+                        seen.add(identity)
+    prompt_rows = generate_moonshot_prompts(seed, set(seen))
+    if {row["identity"] for row in prompt_rows} & seen:
+        raise ValueError("Moonshot prompts overlap known or previously sampled identities.")
+    candidates_by_prompt = generate_candidates(model, tokenizer, prompt_rows, samples_per_prompt, temperature)
+    _, stats = build_moonshot_rows(prompt_rows, candidates_by_prompt, seed)
+    all_candidates = [candidate for candidates in candidates_by_prompt for candidate in candidates]
+    candidate_solved = sum(
+        verify_answer(row["starts"], row["targets"], candidate)
+        for row, candidates in zip(prompt_rows, candidates_by_prompt)
+        for candidate in candidates
+    )
+    greedy_solved = sum(
+        verify_answer(row["starts"], row["targets"], candidates[0])
+        for row, candidates in zip(prompt_rows, candidates_by_prompt)
+    )
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with (data_dir / "moonshot-prompts.jsonl").open("w", encoding="utf-8") as handle:
+        for row in prompt_rows:
+            handle.write(json.dumps(row) + "\n")
+    with (data_dir / "moonshot-candidates.jsonl").open("w", encoding="utf-8") as handle:
+        for row, candidates in zip(prompt_rows, candidates_by_prompt):
+            handle.write(json.dumps({"identity": row["identity"], "candidates": candidates}) + "\n")
+    ready = stats["large_preference_pair_prompts"] >= MIN_MOONSHOT_LARGE_PAIRS and stats["preference_pair_prompts"] >= MIN_MOONSHOT_TOTAL_PAIRS
+    result = {
+        "run_id": run_id,
+        "status": "sampled_ready_for_prepare_moonshot" if ready else "sampled_insufficient_moonshot_pairs_do_not_train",
+        "stage": "stratified_preference_sampling_moonshot",
+        "source_checkpoint": resolved_model,
+        "source_stage": "soup78",
+        "source_solved": "99/384",
+        "base_model": base_model,
+        "seed": seed,
+        "sample_prompts": sample_prompts,
+        "samples_per_prompt": samples_per_prompt,
+        "generations": MOONSHOT_GENERATIONS,
+        "temperature": temperature,
+        "curriculum": curriculum,
+        "stratum_quotas": MOONSHOT_STRATUM_QUOTAS,
+        "candidates_per_prompt": "1 greedy + 3 sampled",
+        "pass_at_k_rate": stats["unique_solved_prompts"] / sample_prompts,
+        "greedy_solved_prompts": greedy_solved,
+        "greedy_solved_rate": greedy_solved / sample_prompts,
+        "candidate_solved": candidate_solved,
+        "candidate_solved_rate": candidate_solved / len(all_candidates),
+        "min_large_preference_pair_prompts": MIN_MOONSHOT_LARGE_PAIRS,
+        "min_total_preference_pair_prompts": MIN_MOONSHOT_TOTAL_PAIRS,
+        "adoption_bar": ">99/384",
+        "target": ">120/384",
+        "elapsed_seconds": round(time.time() - started, 3),
+        **stats,
+    }
+    (directory / "sampling-moonshot-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    volume.commit()
+    return result
+
+
+def prepare_moonshot_impl(confirm, run_id):
+    require_confirm(confirm)
+    from santa_synthetic import known_identities, write_train_jsonl
+
+    directory = run_dir(run_id)
+    sampling = json.loads((directory / "sampling-moonshot-result.json").read_text(encoding="utf-8"))
+    if sampling.get("source_stage") != "soup78" or not str(sampling.get("source_checkpoint", "")).endswith("merged-candidate-soup78"):
+        raise ValueError("Moonshot requires fresh candidates sampled from merged-candidate-soup78.")
+    if sampling.get("sample_prompts") != MOONSHOT_SAMPLE_PROMPTS or sampling.get("samples_per_prompt") != MOONSHOT_SAMPLES_PER_PROMPT or sampling.get("temperature") != 0.7 or sampling.get("curriculum") != "stratified":
+        raise ValueError("Moonshot sampling configuration does not match 2048x4 stratified at temperature 0.7.")
+    seed = sampling["seed"]
+    prompt_rows = [
+        json.loads(line)
+        for line in (directory / "data" / "moonshot-prompts.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    candidate_rows = [
+        json.loads(line)
+        for line in (directory / "data" / "moonshot-candidates.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    if len(prompt_rows) != MOONSHOT_SAMPLE_PROMPTS or len(candidate_rows) != MOONSHOT_SAMPLE_PROMPTS:
+        raise ValueError("Moonshot requires exactly 2048 prompt and candidate rows.")
+    identities = [row["identity"] for row in prompt_rows]
+    if len(set(identities)) != len(identities):
+        raise ValueError("Moonshot prompt identities are not unique.")
+    if set(identities) & known_identities():
+        raise ValueError("Moonshot prompts overlap known train/eval identities.")
+    if [row["identity"] for row in candidate_rows] != identities:
+        raise ValueError("Moonshot candidate identities do not match sampled prompts.")
+    if any(len(row["candidates"]) != MOONSHOT_SAMPLES_PER_PROMPT for row in candidate_rows):
+        raise ValueError("Moonshot requires exactly 4 candidates per prompt.")
+    quotas = {name: 0 for name in MOONSHOT_STRATUM_QUOTAS}
+    for row in prompt_rows:
+        stratum = magnitude_stratum(row["targets"])
+        if row.get("stratum") != stratum:
+            raise ValueError("Moonshot prompt stratum does not match its max target.")
+        quotas[stratum] += 1
+    if quotas != MOONSHOT_STRATUM_QUOTAS:
+        raise ValueError(f"Moonshot stratum quotas differ: {quotas}")
+    rows, stats = build_moonshot_rows(prompt_rows, [row["candidates"] for row in candidate_rows], seed)
+    write_train_jsonl(rows, directory / "data" / "moonshot-train.jsonl")
+    ready = stats["large_preference_pair_prompts"] >= MIN_MOONSHOT_LARGE_PAIRS and stats["preference_pair_prompts"] >= MIN_MOONSHOT_TOTAL_PAIRS and bool(stats["hard_gold_prompts"])
+    result = {
+        "run_id": run_id,
+        "status": "ready_for_moonshot" if ready else "insufficient_moonshot_do_not_train",
+        "stage": "stratified_preference_weighted_sft_moonshot",
+        "method": "preference_weighted_sft_not_dpo",
+        "source_checkpoint": str(directory / "merged-candidate-soup78"),
+        "source_stage": "soup78",
+        "source_solved": "99/384",
+        "seed": seed,
+        "sample_prompts": len(prompt_rows),
+        "stratum_quotas": MOONSHOT_STRATUM_QUOTAS,
+        "magnitude_weights": MOONSHOT_MAGNITUDE_WEIGHTS,
+        "chosen_max_steps": 7,
+        "step_weight": {"<=6": 2, "7": 1, "8": 0},
+        "pair_weight_cap": 6,
+        "chosen_weight_without_near_miss": 1,
+        "hard_gold_weight": 1,
+        "hard_gold_cap": "chosen_prompts",
+        "min_large_preference_pair_prompts": MIN_MOONSHOT_LARGE_PAIRS,
+        "min_total_preference_pair_prompts": MIN_MOONSHOT_TOTAL_PAIRS,
+        "adoption_bar": ">99/384",
+        "target": ">120/384",
+        **stats,
+    }
+    (directory / "rejection-moonshot-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    volume.commit()
+    return result
+
+
+@app.function(image=hopper_image, cpu=2, memory=4096, volumes={"/mnt/halo": volume}, timeout=30 * 60, retries=0, max_containers=1)
+def prepare_moonshot(confirm: str, run_id: str):
+    return prepare_moonshot_impl(confirm, run_id)
+
+
 
 def solver_answer(starts, targets, width=3000, max_steps=6):
     from santa_synthetic import apply_op
@@ -1119,7 +1403,7 @@ def train_rejection_stage_impl(confirm, run_id, seed, max_steps, variant, stage=
     if not rejection_path.exists():
         raise FileNotFoundError(f"{stage} requires rejection sampling first.")
     rejection = json.loads(rejection_path.read_text(encoding="utf-8"))
-    if stage in {"stage4", "stage5", "stage6", "stage7", "stage8"}:
+    if stage in {"stage4", "stage5", "stage6", "stage7", "stage8", "moonshot"}:
         merged = Path(rejection.get("source_checkpoint", ""))
     else:
         merged = directory / ("merged" if stage == "stage2" else "merged-stage2")
@@ -1187,6 +1471,8 @@ def evaluate_impl(
         resolved_model = str(directory / "merged-soup345")
     elif model_path == "soup78":
         resolved_model = str(directory / "merged-candidate-soup78")
+    elif model_path == "moonshot":
+        resolved_model = str(latest_checkpoint(run_id, "checkpoint-moonshot", "merged-candidate-moonshot"))
     else:
         resolved_model = model_path
     model, tokenizer, base_model = load_model(resolved_model)
@@ -1223,7 +1509,7 @@ def evaluate_impl(
                     "exact": text.strip() == row["answer"].strip(),
                 }
             )
-    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "stage6", "stage7", "stage8", "soup345", "soup78", "adapter", "merged"} else "trained"
+    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "stage6", "stage7", "stage8", "soup345", "soup78", "moonshot", "adapter", "merged"} else "trained"
     result = {
         "run_id": run_id,
         "label": label,
@@ -1408,6 +1694,28 @@ def train_stage8_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: 
 
 
 TRAIN_STAGE8_FUNCTIONS = {"lora-ep2": train_stage8_lora_ep2, "lora-ep2-b200": train_stage8_lora_ep2_b200}
+
+@app.function(image=hopper_image, gpu="H200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=4 * 60 * 60, retries=0, max_containers=1)
+def sample_moonshot_h200(confirm: str, run_id: str, seed: int, sample_prompts: int, samples_per_prompt: int, temperature: float, curriculum: str):
+    return sample_moonshot_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
+
+
+@app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=4 * 60 * 60, retries=0, max_containers=1)
+def sample_moonshot_b200(confirm: str, run_id: str, seed: int, sample_prompts: int, samples_per_prompt: int, temperature: float, curriculum: str):
+    return sample_moonshot_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
+
+
+@train_function(hopper_image, "H200:2", 2 * 60 * 60)
+def train_moonshot_lora_ep2(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2", stage="moonshot")
+
+
+@train_function(blackwell_image, "B200:2", 2 * 60 * 60)
+def train_moonshot_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2-b200", stage="moonshot")
+
+
+TRAIN_MOONSHOT_FUNCTIONS = {"lora-ep2": train_moonshot_lora_ep2, "lora-ep2-b200": train_moonshot_lora_ep2_b200}
 
 
 @app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=60 * 60, retries=0, max_containers=1)
@@ -1740,10 +2048,14 @@ def diagnose_eval_impl(confirm, run_id):
     labels = {}
     paired = Counter()
     records_by_label = {}
-    soup78_paths = [directory / "eval" / f"soup78-seed{seed}-predictions.jsonl" for seed in (42, 43, 44)]
-    if any(path.exists() for path in soup78_paths) and not all(path.exists() for path in soup78_paths):
-        raise FileNotFoundError("Incomplete soup78 eval predictions; run eval-soup78 for seeds 42, 43 and 44 first.")
-    diagnose_labels = ("stage3", "stage4", "stage5", "stage6", "soup345", "stage7", "stage8") + (("soup78",) if all(path.exists() for path in soup78_paths) else ())
+    optional_labels = []
+    for optional_label in ("soup78", "moonshot"):
+        optional_paths = [directory / "eval" / f"{optional_label}-seed{seed}-predictions.jsonl" for seed in (42, 43, 44)]
+        if any(path.exists() for path in optional_paths) and not all(path.exists() for path in optional_paths):
+            raise FileNotFoundError(f"Incomplete {optional_label} eval predictions; run eval-{optional_label} for seeds 42, 43 and 44 first.")
+        if all(path.exists() for path in optional_paths):
+            optional_labels.append(optional_label)
+    diagnose_labels = ("stage3", "stage4", "stage5", "stage6", "soup345", "stage7", "stage8") + tuple(optional_labels)
     for label in diagnose_labels:
         records = []
         for seed in (42, 43, 44):
@@ -1799,6 +2111,16 @@ def diagnose_eval_impl(confirm, run_id):
             key = "both_solved" if stage8["solved"] and soup["solved"] else "stage8_only" if stage8["solved"] else "soup78_only" if soup["solved"] else "neither"
             paired_soup78[key] += 1
         result["paired_stage8_soup78"] = dict(paired_soup78)
+    if "moonshot" in records_by_label:
+        if "soup78" not in records_by_label:
+            raise FileNotFoundError("Moonshot diagnosis requires soup78 eval predictions for paired comparison.")
+        if len(records_by_label["moonshot"]) != len(records_by_label["soup78"]) or any(moonshot["starts"] != soup["starts"] or moonshot["targets"] != soup["targets"] for soup, moonshot in zip(records_by_label["soup78"], records_by_label["moonshot"])):
+            raise ValueError("Moonshot eval predictions do not align with soup78 eval rows.")
+        paired_moonshot = Counter()
+        for soup, moonshot in zip(records_by_label["soup78"], records_by_label["moonshot"]):
+            key = "both_solved" if soup["solved"] and moonshot["solved"] else "soup78_only" if soup["solved"] else "moonshot_only" if moonshot["solved"] else "neither"
+            paired_moonshot[key] += 1
+        result["paired_soup78_moonshot"] = dict(paired_moonshot)
     (directory / "eval" / "diagnosis-stage3-stage4.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     volume.commit()
     return result
@@ -1863,6 +2185,10 @@ def main(
                     "merge_stage8": "CPU streaming merge of checkpoint-stage8 adapter onto its declared merged-stage7 base, writing merged-stage8",
                     "make_soup78": "CPU equal-weight average of merged-stage7 and merged-stage8 into merged-candidate-soup78; candidate probe only, never an upload preference",
                     "eval_soup78": f"1x {hardware}, {eval_n} rows, same greedy protocol; adopt only above stage8 98/384",
+                    "sample_moonshot": f"1x {hardware}, fresh stratified 2048 prompts (small/mid/large 410/819/819) x 4 candidates (1 greedy + 3 at temperature 0.7) from merged-candidate-soup78, identity-disjoint from known and previously sampled prompts, 4 hour timeout",
+                    "prepare_moonshot": "CPU stratified preference-weighted SFT data: chosen verifier-solved <=7 steps only; pair weights small/mid/large 1/2/3 times step factor <=6 x2 or 7 x1 capped at 6, non-pair chosen x1, unsolved gold x1 capped at chosen count, rejected near-misses excluded; ready only with >=64 large and >=128 total pair prompts; not DPO",
+                    "train_moonshot": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, from merged-candidate-soup78, LoRA r64 attention-only, LR 5e-05, at most {MAX_MOONSHOT_STEPS} steps",
+                    "eval_moonshot": f"1x {hardware}, {eval_n} rows, same greedy protocol; adopt only above soup78 99/384, target above 120/384; candidate only, never an upload preference",
                     "retries": 0,
                     "max_containers": 1,
                 },
@@ -1976,6 +2302,17 @@ def main(
         result = make_soup78.remote(confirm, run_id)
     elif mode == "eval-soup78":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "soup78")
+    elif mode == "sample-moonshot":
+        sampler = sample_moonshot_b200 if hardware == "B200" else sample_moonshot_h200
+        result = sampler.remote(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
+    elif mode == "prepare-moonshot":
+        result = prepare_moonshot.remote(confirm, run_id)
+    elif mode == "train-moonshot":
+        if variant not in TRAIN_MOONSHOT_FUNCTIONS:
+            raise ValueError("train-moonshot requires lora-ep2 or lora-ep2-b200")
+        result = TRAIN_MOONSHOT_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
+    elif mode == "eval-moonshot":
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "moonshot")
     else:
-        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, eval-stage5, prepare-stage6, train-stage6, eval-stage6, prepare-stage7, train-stage7, eval-stage7, merge-stage7, sample-stage8, prepare-stage8, train-stage8, eval-stage8, merge-stage8, make-soup345, eval-soup345, make-soup78, or eval-soup78")
+        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, eval-stage5, prepare-stage6, train-stage6, eval-stage6, prepare-stage7, train-stage7, eval-stage7, merge-stage7, sample-stage8, prepare-stage8, train-stage8, eval-stage8, merge-stage8, make-soup345, eval-soup345, make-soup78, eval-soup78, sample-moonshot, prepare-moonshot, train-moonshot, or eval-moonshot")
     print(json.dumps(result, indent=2))
