@@ -2,7 +2,7 @@
   "checkpoint": "checkpoint-moonshot/checkpoint-48",
   "eval": {
     "adopted_stage": "moonshot",
-    "adoption_status": "adopted_pending_hf_upload_soup_moonshot_rejected",
+    "adoption_status": "adopted_published_hf_soup_moonshot_rejected",
     "base_solved": 6,
     "base_solved_rate": 0.015625,
     "decoding": "greedy",

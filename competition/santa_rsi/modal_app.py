@@ -1880,8 +1880,8 @@ soup78 with stratified fresh sampling by target magnitude and
 step-efficiency-weighted preference SFT. Held-out greedy solved
 rate over seeds 42/43/44, 128 rows each: base 6/384, stage 1
 60/384, stage 2 72/384, stage 3 89/384, stage 7 95/384,
-stage 8 98/384, soup78 99/384, moonshot 102/384 (adopted
-checkpoint, HF upload pending), exact-match rate 0. The
+stage 8 98/384, soup78 99/384, moonshot 102/384 (adopted and
+published checkpoint), exact-match rate 0. The
 >120/384 moonshot target was not reached. Soup-moonshot
 (soup78+moonshot average) scored 96/384 and was rejected:
 too_many_steps 188 versus moonshot 174, valid-but-incomplete

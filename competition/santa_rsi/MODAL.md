@@ -163,7 +163,7 @@ Adopt stage 4 only if 3-seed total beats the best prior stage. `upload-hf` prefe
 
 ## 9. Upload merged model and dataset to Hugging Face
 
-The adopted moonshot checkpoint has been merged and the soup-moonshot probe decided: soup-moonshot scored 96/384 and was rejected, so upload merged-moonshot. Until upload completes, stage8 remains the published HF checkpoint. The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
+The adopted moonshot checkpoint has been merged and published: soup-moonshot scored 96/384 and was rejected, and merged-moonshot was uploaded to Hugging Face with private: false, superseding stage8. The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
 
 Windows cmd, private first:
 
@@ -195,9 +195,9 @@ modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --
 
 Adopt stage 7 only if the 3-seed total is greater than stage 3 at 89/384. Confirm the upload result `merged` ends with `merged-stage7`.
 
-## 8e. Stage 8 fresh preference iteration (adopted; currently published)
+## 8e. Stage 8 fresh preference iteration (adopted, then superseded)
 
-Stage 8 repeats the stage 7 preference-weighted SFT principle on fresh candidates sampled from the adopted `merged-stage7` checkpoint. Sampling is fixed to 1024 identity-disjoint standard prompts x 4 candidates (1 greedy + 3 sampled at temperature 0.7); identities already used for known train/eval or previous candidate sampling are excluded. `prepare-stage8` keeps the shortest verifier-solved chosen trajectory x4 when the same prompt also has a near-miss whose valid prefix hits at least two targets, otherwise x2; hard gold replay for unsolved prompts is x1 and capped at the chosen-prompt count. Rejected near-miss trajectories are counted and explicitly excluded. This is preference-weighted SFT, not DPO. Prepare returns `ready_for_stage8` only with at least 64 chosen prompts, at least 64 preference-pair prompts, and hard gold replay available. Training branches from `merged-stage7` at LR 5e-05. Stage8 scored 33/35/30 = 98/384, exceeding stage7 at 95/384, and is adopted. `merge-stage8` validates that the adapter declares `merged-stage7` as its base and writes `merged-stage8`, after which `upload-hf` prefers it. Stage8 was subsequently merged and published; it remains the published HF checkpoint until the adopted moonshot upload completes.
+Stage 8 repeats the stage 7 preference-weighted SFT principle on fresh candidates sampled from the adopted `merged-stage7` checkpoint. Sampling is fixed to 1024 identity-disjoint standard prompts x 4 candidates (1 greedy + 3 sampled at temperature 0.7); identities already used for known train/eval or previous candidate sampling are excluded. `prepare-stage8` keeps the shortest verifier-solved chosen trajectory x4 when the same prompt also has a near-miss whose valid prefix hits at least two targets, otherwise x2; hard gold replay for unsolved prompts is x1 and capped at the chosen-prompt count. Rejected near-miss trajectories are counted and explicitly excluded. This is preference-weighted SFT, not DPO. Prepare returns `ready_for_stage8` only with at least 64 chosen prompts, at least 64 preference-pair prompts, and hard gold replay available. Training branches from `merged-stage7` at LR 5e-05. Stage8 scored 33/35/30 = 98/384, exceeding stage7 at 95/384, and is adopted. `merge-stage8` validates that the adapter declares `merged-stage7` as its base and writes `merged-stage8`, after which `upload-hf` prefers it. Stage8 was subsequently merged and published, then superseded by soup78 and the published moonshot checkpoint.
 
 ```bat
 git pull origin work
@@ -242,7 +242,7 @@ modal run modal_app.py --mode eval-soup78 --confirm SPEND --run-id santa-rsi-v1 
 modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
 ```
 
-## 8g. Compressed moonshot from soup78 (adopted 102/384; HF upload pending)
+## 8g. Compressed moonshot from soup78 (adopted and published, 102/384)
 
 Soup78 scored 33/33/33 = 99/384, above stage8 at 98/384, with
 max-target >1000 solved recovering 20 -> 24. The approved compressed
@@ -305,8 +305,8 @@ than moonshot at 102/384; otherwise upload merged-moonshot. The probe
 scored 30/33/33 = 96/384, exact-match rate 0, and was rejected.
 Diagnosis versus moonshot: too-many-steps 174 -> 188,
 valid-but-incomplete 54 -> 41, paired moonshot-only 17 /
-soup-moonshot-only 11. Moonshot remains adopted at 102/384 pending
-HF upload.
+soup-moonshot-only 11. Moonshot remains adopted at 102/384 and is published on
+Hugging Face as merged-moonshot (private: false).
 
 ```bat
 modal run modal_app.py --mode merge-moonshot --confirm SPEND --run-id santa-rsi-v1

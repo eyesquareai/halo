@@ -6,7 +6,7 @@ Team lead: @eyesquareai
 
 This submission is for the White Circle Halo Competition, post-training track `ft-gemma`. We post-trained `google/gemma-4-26B-A4B-it` to synthesize short register programs for synthetic arithmetic puzzles. The central question was not whether a model can memorize answers, but whether an exact verifier can turn the model's own successful attempts into better training data for the next generation.
 
-The adopted moonshot model solved **102/384 (26.562%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model, **98/384 (25.521%)** for stage 8, and **99/384 (25.781%)** for soup78. Moonshot is adopted and merged; the soup-moonshot probe scored 96/384 and was rejected. The Hugging Face upload is still pending, so stage 8 remains the currently published public checkpoint until that upload completes. The >120/384 moonshot target was not reached.
+The adopted moonshot model solved **102/384 (26.562%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model, **98/384 (25.521%)** for stage 8, and **99/384 (25.781%)** for soup78. Moonshot is adopted, merged, and published on Hugging Face as merged-moonshot (private: false); the soup-moonshot probe scored 96/384 and was rejected. The >120/384 moonshot target was not reached.
 
 ## The task and why it is difficult
 
@@ -88,9 +88,9 @@ Soup-moonshot 96 |████████████████████�
 | Soup345 | 31/128 | 28/128 | 30/128 | 89/384 | 23.177% | Tie; not adopted |
 | Stage 6: solver-canonical | 20/128 | 26/128 | 25/128 | 71/384 | 18.490% | Not adopted |
 | Stage 7: preference-weighted SFT | 31/128 | 31/128 | 33/128 | 95/384 | 24.740% | Superseded by stage 8 |
-| Stage 8: fresh preference iteration | 33/128 | 35/128 | 30/128 | 98/384 | 25.521% | Superseded by soup78; currently published |
+| Stage 8: fresh preference iteration | 33/128 | 35/128 | 30/128 | 98/384 | 25.521% | Superseded by soup78 and moonshot |
 | Soup78: stage7+stage8 average | 33/128 | 33/128 | 33/128 | 99/384 | 25.781% | Superseded by moonshot |
-| **Moonshot: stratified weighted SFT** | **32/128** | **35/128** | **35/128** | **102/384** | **26.562%** | **Adopted; HF upload pending** |
+| **Moonshot: stratified weighted SFT** | **32/128** | **35/128** | **35/128** | **102/384** | **26.562%** | **Adopted and published** |
 | Soup-moonshot: soup78+moonshot average | 30/128 | 33/128 | 33/128 | 96/384 | 25.000% | Not adopted |
 
 The adoption rule for later candidates was strict: a candidate had to exceed the incumbent. Stage 7 had to exceed 89/384, stage 8 had to exceed stage 7's 95/384, soup78 had to exceed stage 8's 98/384, moonshot had to exceed soup78's 99/384, and soup-moonshot had to exceed moonshot's 102/384. A tie was not enough. This avoided replacing the submission for noise-level changes or a more stable but no better checkpoint.
@@ -226,7 +226,7 @@ Artifacts and links:
 - Writeup: https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeup
 - X post: https://x.com/LaoRay4/status/2131027352218128619
 
-Publication status: moonshot is adopted and merged at 102/384; soup-moonshot was rejected at 96/384. The Hugging Face upload is pending, so until it completes, the public model and dataset correspond to stage 8 at 98/384.
+Publication status: moonshot is adopted, merged, and published at 102/384 as merged-moonshot (private: false); soup-moonshot was rejected at 96/384.
 
 ## Data boundary and safety
 

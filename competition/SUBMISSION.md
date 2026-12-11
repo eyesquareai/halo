@@ -36,7 +36,7 @@ Nothing.
 
 ## Limits
 
-Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains. No hard-curriculum eval, general regression check, or real Santa leaderboard claim. Moonshot is adopted and merged at 102/384; soup-moonshot scored 96/384 and was rejected. Hugging Face upload is pending, so stage8 remains the currently published HF checkpoint until upload completes. Prefix-curriculum, hard-completion, soup345, solver-canonical, and soup-moonshot candidates were not adopted.
+Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains. No hard-curriculum eval, general regression check, or real Santa leaderboard claim. Moonshot is adopted and merged at 102/384; soup-moonshot scored 96/384 and was rejected. Moonshot is the published public Hugging Face checkpoint (merged-moonshot, private: false). Prefix-curriculum, hard-completion, soup345, solver-canonical, and soup-moonshot candidates were not adopted.
 
 ## Acknowledgment
 
