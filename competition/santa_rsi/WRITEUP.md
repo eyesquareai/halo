@@ -6,7 +6,7 @@ Team lead: @eyesquareai
 
 This submission is for the White Circle Halo Competition, post-training track `ft-gemma`. We post-trained `google/gemma-4-26B-A4B-it` to synthesize short register programs for synthetic arithmetic puzzles. The central question was not whether a model can memorize answers, but whether an exact verifier can turn the model's own successful attempts into better training data for the next generation.
 
-The adopted stage 7 model solved **95/384 (24.740%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model. Stage 7 has been adopted from its evaluation result; its merge and Hugging Face public upload are still pending, so the currently public checkpoint remains stage 3 until that upload is run.
+The adopted stage 7 model solved **95/384 (24.740%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model. Stage 7 has been adopted, merged, and published as the public Hugging Face checkpoint.
 
 ## The task and why it is difficult
 
@@ -83,7 +83,7 @@ Stage 7   95  |█████████████████████�
 | Stage 5: hard completion | 29/128 | 27/128 | 30/128 | 86/384 | 22.396% | Not adopted |
 | Soup345 | 31/128 | 28/128 | 30/128 | 89/384 | 23.177% | Tie; not adopted |
 | Stage 6: solver-canonical | 20/128 | 26/128 | 25/128 | 71/384 | 18.490% | Not adopted |
-| **Stage 7: preference-weighted SFT** | **31/128** | **31/128** | **33/128** | **95/384** | **24.740%** | **Adopted; merge/HF upload pending** |
+| **Stage 7: preference-weighted SFT** | **31/128** | **31/128** | **33/128** | **95/384** | **24.740%** | **Adopted and published** |
 
 The adoption rule for later candidates was strict: a candidate had to exceed the incumbent's 89/384. A tie was not enough. This avoided replacing the submission for noise-level changes or a more stable but no better checkpoint.
 
@@ -201,7 +201,7 @@ Artifacts and links:
 - Writeup: https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeup
 - X post: https://x.com/LaoRay4/status/2131027352218128619
 
-Publication status must be read carefully: stage 7 is adopted based on 95/384 evaluation, but `merge-stage7` and the Hugging Face public upload are pending. Until the user runs those steps, the public model and dataset remain the stage 3 publication, not stage 7.
+Publication status: stage 7 was merged and uploaded to Hugging Face; the public model and dataset now correspond to the adopted 95/384 checkpoint.
 
 ## Data boundary and safety
 
@@ -218,7 +218,6 @@ The verifier is deterministic and local to the task. It does not execute arbitra
 - There is no general regression benchmark in this writeup; improvement on this task should not be read as general reasoning improvement.
 - Rejection sampling can bias training toward prompts the model already solves. Replay and near-miss weighting mitigate that bias but do not eliminate it.
 - Stage 7 is preference-weighted SFT, not DPO or online RL. Rejected examples influence weighting and exclusion, not a pairwise loss.
-- The public checkpoint update to stage 7 is pending merge and upload.
 
 ## Future work
 

@@ -2,7 +2,7 @@
   "checkpoint": "checkpoint-stage7/checkpoint-24",
   "eval": {
     "adopted_stage": "stage7",
-    "adoption_status": "adopted_pending_merge_and_hf_public_upload",
+    "adoption_status": "adopted_and_published",
     "base_solved": 6,
     "base_solved_rate": 0.015625,
     "decoding": "greedy",
