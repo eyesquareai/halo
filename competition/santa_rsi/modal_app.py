@@ -1212,12 +1212,20 @@ def evaluate_h200(confirm: str, run_id: str, seed: int, eval_n: int, model_path:
 
 
 @app.function(image=hopper_image, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=2 * 60 * 60, retries=0, max_containers=1)
-def merge_adapter(confirm: str, run_id: str, checkpoint_subdir: str = "checkpoint", merged_name: str = "merged"):
+def merge_adapter(confirm: str, run_id: str, checkpoint_subdir: str = "checkpoint", merged_name: str = "merged", expected_base_name: str = ""):
     require_confirm(confirm)
     directory = run_dir(run_id)
-    checkpoint = latest_checkpoint(run_id, checkpoint_subdir, merged_name)
+    checkpoint = latest_adapter_checkpoint(run_id, checkpoint_subdir) if expected_base_name else latest_checkpoint(run_id, checkpoint_subdir, merged_name)
     if not (checkpoint / "adapter_config.json").exists():
         raise ValueError(f"Latest checkpoint is not a LoRA adapter: {checkpoint}")
+    if expected_base_name:
+        expected_base = directory / expected_base_name
+        if not (expected_base / "config.json").exists():
+            raise FileNotFoundError(f"Merge requires {expected_base_name}; run its merge mode first.")
+        adapter_config = json.loads((checkpoint / "adapter_config.json").read_text(encoding="utf-8"))
+        declared_base = str(adapter_config.get("base_model_name_or_path") or "")
+        if Path(declared_base).name != expected_base_name:
+            raise ValueError(f"Adapter base is {declared_base!r}, expected {expected_base_name}.")
     merged = directory / merged_name
     command = ["python", "scripts/after_training/merge_peft_adapters.py", "--adapter_dir", str(checkpoint), "--output_dir", str(merged), "--streaming", "--base_revision", MODEL_REVISION]
     subprocess.run(command, cwd="/workspace", check=True)
@@ -1304,12 +1312,18 @@ For the White Circle Halo Competition. Base model:
 (120 steps, seed 42), then verifier rejection sampling on fresh
 synthetic prompts, stage 2 LoRA training (24 steps) on the
 merged stage 1 model, and stage 3 LoRA training (24 steps) on
-the merged stage 2 model. Held-out greedy solved rate over seeds
+the merged stage 2 model. Stage 7 then branches from merged
+stage 3 with preference-weighted SFT (not DPO): verifier-solved
+chosen trajectories are weighted x4 when a same-prompt near-miss
+exists, otherwise x2, plus hard gold replay; rejected near-miss
+trajectories are excluded. Held-out greedy solved rate over seeds
 42/43/44, 128 rows each: base 6/384, stage 1 60/384,
-stage 2 72/384, stage 3 89/384, exact-match rate 0. A stage 4
-prefix-curriculum candidate scored 82/384 and was not adopted.
-Synthetic puzzles only;
-no Santa scored or practice puzzles are included.
+stage 2 72/384, stage 3 89/384, stage 7 95/384, exact-match
+rate 0. Stage 4 prefix-curriculum (82/384), stage 5
+hard-completion (86/384), soup345 (89/384 tie), and stage 6
+solver-canonical (71/384) candidates were not adopted.
+Synthetic puzzles only; no Santa scored or practice puzzles are
+included.
 """
 
 DATASET_CARD = """---
@@ -1331,7 +1345,10 @@ and the verifier rejection-sampling stage in
 `competition/santa_rsi/modal_app.py`. `train.jsonl` is the
 stage 1 trajectory SFT data (seed 42, 8192 rows);
 `stage2-train.jsonl` is the verifier-selected self-trajectory
-plus gold replay data; `stage3-train.jsonl` and `stage4-train.jsonl`, when present, are later rejection-sampling / prefix-curriculum rounds. No Santa scored or practice puzzles,
+plus gold replay data; `stage3-train.jsonl` is the second rejection-sampling round;
+`stage7-train.jsonl`, when present, is the adopted
+preference-weighted SFT data (not DPO), with rejected near-miss
+trajectories excluded. No Santa scored or practice puzzles,
 frontier programs, or derivatives of them are included.
 """
 
@@ -1365,9 +1382,10 @@ def upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public):
     if not token:
         raise ValueError("huggingface-secret must provide HF_TOKEN.")
     directory = run_dir(run_id)
+    merged_stage7 = directory / "merged-stage7"
     merged_stage4 = directory / "merged-stage4"
     merged_stage3 = directory / "merged-stage3"
-    merged = merged_stage4 if (merged_stage4 / "config.json").exists() else merged_stage3 if (merged_stage3 / "config.json").exists() else directory / "merged-stage2"
+    merged = merged_stage7 if (merged_stage7 / "config.json").exists() else merged_stage4 if (merged_stage4 / "config.json").exists() else merged_stage3 if (merged_stage3 / "config.json").exists() else directory / "merged-stage2"
     if not (merged / "config.json").exists():
         raise FileNotFoundError("Run --mode merge-stage2 first.")
     stage2_data = directory / "data" / "stage2-train.jsonl"
@@ -1377,6 +1395,8 @@ def upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public):
 
     dataset_dir = directory / "hf-dataset-upload"
     dataset_dir.mkdir(parents=True, exist_ok=True)
+    for stale_name in ("stage4-train.jsonl", "stage7-train.jsonl"):
+        (dataset_dir / stale_name).unlink(missing_ok=True)
     train_rows, _ = generate_dataset(42, 8192, 0)
     write_train_jsonl(train_rows, dataset_dir / "train.jsonl")
     (dataset_dir / "stage2-train.jsonl").write_bytes(stage2_data.read_bytes())
@@ -1386,6 +1406,11 @@ def upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public):
     stage4_data = directory / "data" / "stage4-train.jsonl"
     if merged == merged_stage4 and stage4_data.exists():
         (dataset_dir / "stage4-train.jsonl").write_bytes(stage4_data.read_bytes())
+    stage7_data = directory / "data" / "stage7-train.jsonl"
+    if merged == merged_stage7:
+        if not stage7_data.exists():
+            raise FileNotFoundError(f"Missing stage7 dataset: {stage7_data}")
+        (dataset_dir / "stage7-train.jsonl").write_bytes(stage7_data.read_bytes())
     (dataset_dir / "README.md").write_text(DATASET_CARD, encoding="utf-8")
     (merged / "README.md").write_text(MODEL_CARD, encoding="utf-8")
     from huggingface_hub import HfApi
@@ -1472,7 +1497,7 @@ def diagnose_eval_impl(confirm, run_id):
     labels = {}
     paired = Counter()
     records_by_label = {}
-    for label in ("stage3", "stage4", "stage5", "stage6", "soup345"):
+    for label in ("stage3", "stage4", "stage5", "stage6", "soup345", "stage7"):
         records = []
         for seed in (42, 43, 44):
             path = directory / "eval" / f"{label}-seed{seed}-predictions.jsonl"
@@ -1510,7 +1535,11 @@ def diagnose_eval_impl(confirm, run_id):
     for stage3, stage6 in zip(records_by_label["stage3"], records_by_label["stage6"]):
         key = "both_solved" if stage3["solved"] and stage6["solved"] else "stage3_only" if stage3["solved"] else "stage6_only" if stage6["solved"] else "neither"
         paired_stage6[key] += 1
-    result = {"run_id": run_id, "labels": labels, "paired_stage3_stage4": dict(paired), "paired_stage3_stage5": dict(paired_stage5), "paired_stage3_soup345": dict(paired_soup), "paired_stage3_stage6": dict(paired_stage6)}
+    paired_stage7 = Counter()
+    for stage3, stage7 in zip(records_by_label["stage3"], records_by_label["stage7"]):
+        key = "both_solved" if stage3["solved"] and stage7["solved"] else "stage3_only" if stage3["solved"] else "stage7_only" if stage7["solved"] else "neither"
+        paired_stage7[key] += 1
+    result = {"run_id": run_id, "labels": labels, "paired_stage3_stage4": dict(paired), "paired_stage3_stage5": dict(paired_stage5), "paired_stage3_soup345": dict(paired_soup), "paired_stage3_stage6": dict(paired_stage6), "paired_stage3_stage7": dict(paired_stage7)}
     (directory / "eval" / "diagnosis-stage3-stage4.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     volume.commit()
     return result
@@ -1557,7 +1586,7 @@ def main(
                     "sample_rejection": f"1x {hardware}, {sample_prompts} fresh prompts x {samples_per_prompt} samples at temperature {temperature}, verifier-filtered, curriculum {curriculum}, 90 minute timeout, saturation gate {SATURATION_SOLVED_RATE}, minimum {MIN_REJECTION_SOLVED} unique solved prompts",
                     "train_stage2": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, rejection rows x2 plus equal gold replay, LR 5e-05, at most {MAX_STAGE2_STEPS} steps, requires merged stage1 and ready rejection gate",
                     "eval_stage2": f"1x {hardware}, {eval_n} rows, same greedy protocol as eval-trained",
-                    "upload_hf": "CPU upload of merged-stage4 if present else merged-stage3 if present else merged-stage2 model and synthetic dataset to HF, private unless --public",
+                    "upload_hf": "CPU upload of merged-stage7 if present else merged-stage4 if present else merged-stage3 if present else merged-stage2 model and synthetic dataset to HF, private unless --public",
                     "sample_rejection_stage3": f"1x {hardware}, {sample_prompts} fresh prompts x {samples_per_prompt} from merged-stage2, verifier-filtered, 90 minute timeout, gates as stage2",
                     "train_stage3": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, selected x2 plus equal replay incl unsolved gold, LR 5e-05, at most {MAX_STAGE3_STEPS} steps",
                     "eval_stage3": f"1x {hardware}, {eval_n} rows, same greedy protocol",
@@ -1567,6 +1596,7 @@ def main(
                     "prepare_stage7": "CPU preference-weighted SFT data from stage4 candidates: chosen x4 when a same-prompt near-miss exists else x2, hard gold x1 capped at chosen count, rejected near-misses excluded; not DPO",
                     "train_stage7": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, from merged-stage3, LR 5e-05, at most {MAX_STAGE7_STEPS} steps",
                     "eval_stage7": f"1x {hardware}, {eval_n} rows, same greedy protocol",
+                    "merge_stage7": "CPU streaming merge of checkpoint-stage7 adapter onto its declared merged-stage3 base, writing merged-stage7",
                     "retries": 0,
                     "max_containers": 1,
                 },
@@ -1657,10 +1687,12 @@ def main(
         result = TRAIN_STAGE7_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage7":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "stage7")
+    elif mode == "merge-stage7":
+        result = merge_adapter.remote(confirm, run_id, "checkpoint-stage7", "merged-stage7", "merged-stage3")
     elif mode == "make-soup345":
         result = make_soup345.remote(confirm, run_id)
     elif mode == "eval-soup345":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "soup345")
     else:
-        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, eval-stage5, prepare-stage6, train-stage6, eval-stage6, prepare-stage7, train-stage7, eval-stage7, make-soup345, or eval-soup345")
+        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, eval-stage5, prepare-stage6, train-stage6, eval-stage6, prepare-stage7, train-stage7, eval-stage7, merge-stage7, make-soup345, or eval-soup345")
     print(json.dumps(result, indent=2))

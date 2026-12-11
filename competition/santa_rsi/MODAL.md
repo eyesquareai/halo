@@ -159,11 +159,11 @@ modal run modal_app.py --mode eval-stage4 --confirm SPEND --run-id santa-rsi-v1 
 modal run modal_app.py --mode merge-stage4 --confirm SPEND --run-id santa-rsi-v1
 ```
 
-Adopt stage 4 only if 3-seed total beats the best prior stage. `upload-hf` prefers merged-stage4 when present.
+Adopt stage 4 only if 3-seed total beats the best prior stage. `upload-hf` prefers merged-stage7 when present, then merged-stage4.
 
 ## 9. Upload merged model and dataset to Hugging Face
 
-Run only after `merge-stage2` completes (and `merge-stage3`/`merge-stage4` if those stages were adopted). The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
+Run only after the adopted stage merge completes (`merge-stage7` for the adopted stage7 checkpoint). The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
 
 Windows cmd, private first:
 
@@ -174,11 +174,11 @@ set MODAL_IMAGE_BUILDER_VERSION=2025.06
 modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --model-repo <owner>/gemma4-santa-synthetic-rsi --dataset-repo <owner>/santa-synthetic-register-trajectories
 ```
 
-Check both repos on Hugging Face, then publish by rerunning with `--public` appended. The model card reports adopted stage 3 at 89/384 held-out solved and the non-adopted stage 4 candidate at 82/384; the dataset card states synthetic puzzles only, with no Santa scored or practice puzzles. If a target repo already exists and is public, a private upload refuses instead of silently publishing into it.
+Check both repos on Hugging Face, then publish by rerunning with `--public` appended. The model card reports adopted stage 7 at 95/384 held-out solved, stage 3 at 89/384, and the non-adopted stage 4/5/soup345/stage6 candidates; the dataset card states synthetic puzzles only, with no Santa scored or practice puzzles. If a target repo already exists and is public, a private upload refuses instead of silently publishing into it.
 
-## 8d. Stage 7 preference-weighted SFT candidate
+## 8d. Stage 7 preference-weighted SFT (adopted)
 
-Stage 7 is not DPO. It branches from `merged-stage3` and reuses the stage 4 candidate file: a shortest verifier-solved chosen trajectory is weighted x4 when the same prompt also has a near-miss candidate whose valid prefix hits at least two targets, otherwise x2; hard gold replay for unsolved prompts is weighted x1 and capped at the chosen-prompt count. Rejected near-miss trajectories are counted and explicitly excluded from SFT. Train only if `prepare-stage7` returns `ready_for_stage7`. No merge or upload mode prefers stage 7.
+Stage 7 is not DPO. It branches from `merged-stage3` and reuses the stage 4 candidate file: a shortest verifier-solved chosen trajectory is weighted x4 when the same prompt also has a near-miss candidate whose valid prefix hits at least two targets, otherwise x2; hard gold replay for unsolved prompts is weighted x1 and capped at the chosen-prompt count. Rejected near-miss trajectories are counted and explicitly excluded from SFT. Train only if `prepare-stage7` returns `ready_for_stage7`. Stage7 scored 31/31/33 = 95/384 and is adopted; `merge-stage7` validates that the adapter declares `merged-stage3` as its base and writes `merged-stage7`, after which `upload-hf` prefers it.
 
 ```bat
 git pull origin work
@@ -189,6 +189,8 @@ modal run modal_app.py --mode train-stage7 --confirm SPEND --run-id santa-rsi-v1
 modal run modal_app.py --mode eval-stage7 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
 modal run modal_app.py --mode eval-stage7 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
 modal run modal_app.py --mode eval-stage7 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+modal run modal_app.py --mode merge-stage7 --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --model-repo raylao/gemma4-santa-synthetic-rsi --dataset-repo raylao/santa-synthetic-register-trajectories --public
 ```
 
-Adopt stage 7 only if the 3-seed total is greater than stage 3 at 89/384.
+Adopt stage 7 only if the 3-seed total is greater than stage 3 at 89/384. Confirm the upload result `merged` ends with `merged-stage7`.

@@ -31,10 +31,10 @@ track: "ft-gemma"
 partner_tracks: ["modal"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Verifier rejection-sampling RSI for synthetic register program synthesis"
+title: "Verifier rejection-sampling RSI and preference-weighted SFT for synthetic register program synthesis"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "LoRA trajectory SFT, then two verifier rejection-sampling rounds (263 then 384 unique solved of 1024 prompts) plus replay and stage-2/stage-3 LoRA on synthetic register puzzles; exact-verifier held-out eval; no Santa scored/practice puzzles or frontier programs used."
+description: "LoRA trajectory SFT, two verifier rejection-sampling rounds (263 then 384 unique solved of 1024 prompts) plus replay, then stage-7 preference-weighted SFT (not DPO) from merged stage 3 with chosen trajectories weighted by same-prompt near-miss presence and rejected near-misses excluded; exact-verifier held-out eval; no Santa scored/practice puzzles or frontier programs used."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -71,15 +71,15 @@ result:
   metric: "held-out solved rate"
   unit: "fraction"
   baseline: 0.015625
-  value: 0.23177083333333334
+  value: 0.24739583333333334
   repeats: 3
   seed: 42
-  conditions: "Seeds 42, 43, 44; 128 held-out synthetic puzzles per seed; greedy decoding; exact verifier; base 6/384, stage1 60/384, stage2 72/384, stage3 89/384; eval on 1x H200"
+  conditions: "Seeds 42, 43, 44; 128 held-out synthetic puzzles per seed; greedy decoding; exact verifier; base 6/384, stage1 60/384, stage2 72/384, stage3 89/384, stage7 95/384; eval on 1x H200"
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: [{label: "seed 42, 128 puzzles", baseline: 0.0234375, value: 0.265625}, {label: "seed 43, 128 puzzles", baseline: 0.015625, value: 0.2265625}, {label: "seed 44, 128 puzzles", baseline: 0.0078125, value: 0.203125}]
+  points: [{label: "seed 42, 128 puzzles", baseline: 0.0234375, value: 0.2421875}, {label: "seed 43, 128 puzzles", baseline: 0.015625, value: 0.2421875}, {label: "seed 44, 128 puzzles", baseline: 0.0078125, value: 0.2578125}]
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -105,7 +105,7 @@ finetune:
   checkpoint: "https://huggingface.co/raylao/gemma4-santa-synthetic-rsi"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
   recipe: "competition/santa_rsi/gemma4-sft-lora-ep2.yaml"
-  command: "modal run modal_app.py --mode train-stage3 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 24 --variant lora-ep2"
+  command: "modal run modal_app.py --mode train-stage7 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 24 --variant lora-ep2"
   dataset: "https://huggingface.co/datasets/raylao/santa-synthetic-register-trajectories"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "competition/santa_rsi/generate.py"      # path of the code that generated it
   generated_with: []    # models that generated the data, each as "<service>: <model>"
@@ -157,7 +157,7 @@ writeup: "https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeu
                     # a "Platforms used" section.
 artifacts: ["competition/santa_rsi/results.json"]
 agents: [{name: "Muse", model: "Muse Spark"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "Stage3 adopted and published (89/384); stage4 82/384, stage5 86/384, soup345 89/384 tie, stage6 71/384 not adopted. Writeup and public fork published; X post linked. Modal partner track entered."
+notes: "Stage7 adopted (95/384), pending merge-stage7 and HF public upload; public checkpoint/dataset still stage3 until upload. Stage4 82/384, stage5 86/384, soup345 89/384 tie, stage6 71/384 not adopted. Writeup and public fork published; X post linked. Modal partner track entered."
 limitations: "Synthetic micro-puzzles only; exact-match rate was 0 on all seeds despite verifier-solved gains; no hard-curriculum eval, general regression check, or real Santa leaderboard claim."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.

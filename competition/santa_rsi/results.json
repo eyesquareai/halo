@@ -1,1 +1,82 @@
-{"checkpoint": "checkpoint-stage3/checkpoint-24", "eval": {"base_solved": 6, "base_solved_rate": 0.015625, "decoding": "greedy", "exact_rate": 0.0, "hardware": "H200", "rows_per_seed": 128, "seeds": [{"base_solved": 3, "seed": 42, "stage1_solved": 22, "stage2_solved": 22, "stage3_solved": 34}, {"base_solved": 2, "seed": 43, "stage1_solved": 16, "stage2_solved": 29, "stage3_solved": 29}, {"base_solved": 1, "seed": 44, "stage1_solved": 22, "stage2_solved": 21, "stage3_solved": 26}], "stage1_solved": 60, "stage1_solved_rate": 0.15625, "stage2_solved": 72, "stage2_solved_rate": 0.1875, "stage3_solved": 89, "stage3_solved_rate": 0.23177083333333334, "total": 384}, "model": "google/gemma-4-26B-A4B-it", "run_id": "santa-rsi-v1", "training": {"hardware": "H200:2", "method": "LoRA trajectory SFT + two verifier rejection sampling rounds + replay stage2/stage3 LoRA", "rejection": {"generations": 4096, "prompts": 1024, "samples_per_prompt": 4, "unique_solved": 263}, "rejection_stage3": {"generations": 4096, "prompts": 1024, "samples_per_prompt": 4, "unique_solved": 384}, "seed": 42, "stage1_steps": 120, "stage2_rows": 1052, "stage2_steps": 24, "stage3_rows": 1536, "stage3_steps": 24, "variant": "lora-ep2"}}
+{
+  "checkpoint": "checkpoint-stage7/checkpoint-24",
+  "eval": {
+    "adopted_stage": "stage7",
+    "adoption_status": "adopted_pending_merge_and_hf_public_upload",
+    "base_solved": 6,
+    "base_solved_rate": 0.015625,
+    "decoding": "greedy",
+    "exact_rate": 0.0,
+    "hardware": "H200",
+    "rows_per_seed": 128,
+    "seeds": [
+      {
+        "base_solved": 3,
+        "seed": 42,
+        "stage1_solved": 22,
+        "stage2_solved": 22,
+        "stage3_solved": 34,
+        "stage7_solved": 31
+      },
+      {
+        "base_solved": 2,
+        "seed": 43,
+        "stage1_solved": 16,
+        "stage2_solved": 29,
+        "stage3_solved": 29,
+        "stage7_solved": 31
+      },
+      {
+        "base_solved": 1,
+        "seed": 44,
+        "stage1_solved": 22,
+        "stage2_solved": 21,
+        "stage3_solved": 26,
+        "stage7_solved": 33
+      }
+    ],
+    "stage1_solved": 60,
+    "stage1_solved_rate": 0.15625,
+    "stage2_solved": 72,
+    "stage2_solved_rate": 0.1875,
+    "stage3_solved": 89,
+    "stage3_solved_rate": 0.23177083333333334,
+    "stage7_solved": 95,
+    "stage7_solved_rate": 0.24739583333333334,
+    "total": 384
+  },
+  "model": "google/gemma-4-26B-A4B-it",
+  "run_id": "santa-rsi-v1",
+  "training": {
+    "hardware": "H200:2",
+    "method": "LoRA trajectory SFT + two verifier rejection sampling rounds + replay stage2/stage3 LoRA + stage7 preference-weighted SFT (not DPO) from merged stage3",
+    "non_adopted_candidates": {
+      "soup345_solved": 89,
+      "stage4_solved": 82,
+      "stage5_solved": 86,
+      "stage6_solved": 71
+    },
+    "rejection": {
+      "generations": 4096,
+      "prompts": 1024,
+      "samples_per_prompt": 4,
+      "unique_solved": 263
+    },
+    "rejection_stage3": {
+      "generations": 4096,
+      "prompts": 1024,
+      "samples_per_prompt": 4,
+      "unique_solved": 384
+    },
+    "seed": 42,
+    "stage1_steps": 120,
+    "stage2_rows": 1052,
+    "stage2_steps": 24,
+    "stage3_rows": 1536,
+    "stage3_steps": 24,
+    "stage7_base_checkpoint": "merged-stage3",
+    "stage7_method": "preference_weighted_sft_not_dpo",
+    "stage7_steps": 24,
+    "variant": "lora-ep2"
+  }
+}
