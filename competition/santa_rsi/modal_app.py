@@ -1874,7 +1874,7 @@ chosen trajectories are weighted x4 when a same-prompt near-miss
 exists, otherwise x2, plus hard gold replay; rejected near-miss
 trajectories are excluded. Stage 8 repeats that preference-weighted
 SFT on fresh identity-disjoint candidates sampled from merged
-stage 8. Soup78 then equally averaged merged stage 7 and
+stage 7. Soup78 then equally averaged merged stage 7 and
 stage 8 (99/384), and the compressed moonshot branched from
 soup78 with stratified fresh sampling by target magnitude and
 step-efficiency-weighted preference SFT. Held-out greedy solved
@@ -1882,7 +1882,10 @@ rate over seeds 42/43/44, 128 rows each: base 6/384, stage 1
 60/384, stage 2 72/384, stage 3 89/384, stage 7 95/384,
 stage 8 98/384, soup78 99/384, moonshot 102/384 (adopted
 checkpoint, HF upload pending), exact-match rate 0. The
->120/384 moonshot target was not reached. Stage 4
+>120/384 moonshot target was not reached. Soup-moonshot
+(soup78+moonshot average) scored 96/384 and was rejected:
+too_many_steps 188 versus moonshot 174, valid-but-incomplete
+41 versus 54, paired moonshot-only 17 / soup-only 11. Stage 4
 prefix-curriculum (82/384), stage 5 hard-completion (86/384),
 soup345 (89/384 tie), and stage 6 solver-canonical (71/384)
 candidates were not adopted.
@@ -2229,7 +2232,7 @@ def main(
                     "eval_moonshot": f"1x {hardware}, {eval_n} rows, same greedy protocol; adopted at 102/384 above soup78 99/384, target above 120/384 not reached",
                     "merge_moonshot": "CPU streaming merge of checkpoint-moonshot adapter onto its declared merged-candidate-soup78 base, writing merged-moonshot; upload-hf then prefers it",
                     "make_soup_moonshot": "CPU equal-weight average of merged-candidate-soup78 and merged-moonshot into merged-candidate-soup-moonshot; candidate probe only, never an upload preference",
-                    "eval_soup_moonshot": f"1x {hardware}, {eval_n} rows, same greedy protocol; adopt only above moonshot 102/384",
+                    "eval_soup_moonshot": f"1x {hardware}, {eval_n} rows, same greedy protocol; scored 96/384 and rejected below moonshot 102/384",
                     "retries": 0,
                     "max_containers": 1,
                 },

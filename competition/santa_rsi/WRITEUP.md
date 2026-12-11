@@ -6,7 +6,7 @@ Team lead: @eyesquareai
 
 This submission is for the White Circle Halo Competition, post-training track `ft-gemma`. We post-trained `google/gemma-4-26B-A4B-it` to synthesize short register programs for synthetic arithmetic puzzles. The central question was not whether a model can memorize answers, but whether an exact verifier can turn the model's own successful attempts into better training data for the next generation.
 
-The adopted moonshot model solved **102/384 (26.562%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model, **98/384 (25.521%)** for stage 8, and **99/384 (25.781%)** for soup78. Moonshot is adopted; merge-moonshot, a soup-moonshot probe, and the Hugging Face upload are pending, so stage 8 remains the currently published public checkpoint until that upload completes. The >120/384 moonshot target was not reached.
+The adopted moonshot model solved **102/384 (26.562%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model, **98/384 (25.521%)** for stage 8, and **99/384 (25.781%)** for soup78. Moonshot is adopted and merged; the soup-moonshot probe scored 96/384 and was rejected. The Hugging Face upload is still pending, so stage 8 remains the currently published public checkpoint until that upload completes. The >120/384 moonshot target was not reached.
 
 ## The task and why it is difficult
 
@@ -74,6 +74,7 @@ Stage 7   95  |█████████████████████�
 Stage 8   98  |█████████████████████████████████
 Soup78    99  |█████████████████████████████████
 Moonshot 102  |██████████████████████████████████
+Soup-moonshot 96 |████████████████████████████████
 ```
 
 | Model / candidate | Seed 42 | Seed 43 | Seed 44 | Total solved | Solved rate | Status |
@@ -90,8 +91,9 @@ Moonshot 102  |█████████████████████�
 | Stage 8: fresh preference iteration | 33/128 | 35/128 | 30/128 | 98/384 | 25.521% | Superseded by soup78; currently published |
 | Soup78: stage7+stage8 average | 33/128 | 33/128 | 33/128 | 99/384 | 25.781% | Superseded by moonshot |
 | **Moonshot: stratified weighted SFT** | **32/128** | **35/128** | **35/128** | **102/384** | **26.562%** | **Adopted; HF upload pending** |
+| Soup-moonshot: soup78+moonshot average | 30/128 | 33/128 | 33/128 | 96/384 | 25.000% | Not adopted |
 
-The adoption rule for later candidates was strict: a candidate had to exceed the incumbent. Stage 7 had to exceed 89/384, stage 8 had to exceed stage 7's 95/384, soup78 had to exceed stage 8's 98/384, and moonshot had to exceed soup78's 99/384. A tie was not enough. This avoided replacing the submission for noise-level changes or a more stable but no better checkpoint.
+The adoption rule for later candidates was strict: a candidate had to exceed the incumbent. Stage 7 had to exceed 89/384, stage 8 had to exceed stage 7's 95/384, soup78 had to exceed stage 8's 98/384, moonshot had to exceed soup78's 99/384, and soup-moonshot had to exceed moonshot's 102/384. A tie was not enough. This avoided replacing the submission for noise-level changes or a more stable but no better checkpoint.
 
 ## Stage-by-stage method
 
@@ -173,6 +175,8 @@ The compressed moonshot then sampled 2,048 fresh identity-disjoint prompts from 
 
 Moonshot scored 32/128, 35/128, and 35/128, for 102/384, exceeding soup78 under the >99/384 bar. It did not reach the >120/384 target. Diagnosis versus soup78 showed `too_many_steps` falling 197 to 174, format failures 38 to 36, medium-target solving rising 48 to 52, and large-target solving rising 24 to 26, while small-target solving fell 27 to 24 and valid-but-incomplete programs rose 30 to 54. Unsolved puzzles hitting two of three targets rose 100 to 116, and paired churn was moonshot-only 23 versus soup78-only 20. The intervention improved step efficiency and larger targets but traded away completion discipline; it was a modest gain, not the intended jump.
 
+A final equal-weight soup-moonshot average of soup78 and moonshot scored 30/128, 33/128, and 33/128, for 96/384, and was rejected under the >102/384 bar. Diagnosis versus moonshot showed valid-but-incomplete programs improving 54 to 41, but `too_many_steps` worsening 174 to 188; paired churn was moonshot-only 17 versus soup-moonshot-only 11. Averaging diluted moonshot's step-efficiency gain more than it recovered completion.
+
 ## Failure diagnosis
 
 Diagnosis of stage 3's 295 unsolved eval puzzles showed:
@@ -193,7 +197,7 @@ Later candidates separated the failure modes:
 - Soup345 improved format and incomplete-program failures but worsened step-budget failures.
 - Stage 6 worsened both completion and arithmetic, showing that solver paths were off-distribution for the model.
 - Stages 7 and 8 suggest that reinforcing model-reachable solved routes at near-miss boundaries is more effective than either subset curricula or solver imitation.
-- Soup78 combined complementary stage 7/8 wins. Moonshot reduced step-budget failures and improved medium/large targets, but increased valid-but-incomplete failures, showing that step efficiency and completion discipline remain competing objectives.
+- Soup78 combined complementary stage 7/8 wins. Moonshot reduced step-budget failures and improved medium/large targets, but increased valid-but-incomplete failures, showing that step efficiency and completion discipline remain competing objectives. Soup-moonshot partially reversed that trade-off and fell to 96/384, so it was not adopted.
 
 ## Platforms used
 
@@ -222,7 +226,7 @@ Artifacts and links:
 - Writeup: https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeup
 - X post: https://x.com/LaoRay4/status/2131027352218128619
 
-Publication status: moonshot is adopted at 102/384, but merge-moonshot, the soup-moonshot probe, and the Hugging Face upload are pending. Until that upload completes, the public model and dataset correspond to stage 8 at 98/384.
+Publication status: moonshot is adopted and merged at 102/384; soup-moonshot was rejected at 96/384. The Hugging Face upload is pending, so until it completes, the public model and dataset correspond to stage 8 at 98/384.
 
 ## Data boundary and safety
 
