@@ -194,3 +194,19 @@ modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --
 ```
 
 Adopt stage 7 only if the 3-seed total is greater than stage 3 at 89/384. Confirm the upload result `merged` ends with `merged-stage7`.
+
+## 8e. Stage 8 fresh preference iteration (candidate)
+
+Stage 8 repeats the stage 7 preference-weighted SFT principle on fresh candidates sampled from the adopted `merged-stage7` checkpoint. Sampling is fixed to 1024 identity-disjoint standard prompts x 4 candidates (1 greedy + 3 sampled at temperature 0.7); identities already used for known train/eval or previous candidate sampling are excluded. `prepare-stage8` keeps the shortest verifier-solved chosen trajectory x4 when the same prompt also has a near-miss whose valid prefix hits at least two targets, otherwise x2; hard gold replay for unsolved prompts is x1 and capped at the chosen-prompt count. Rejected near-miss trajectories are counted and explicitly excluded. This is preference-weighted SFT, not DPO. Prepare returns `ready_for_stage8` only with at least 64 chosen prompts, at least 64 preference-pair prompts, and hard gold replay available. Training branches from `merged-stage7` at LR 5e-05. There is deliberately no stage 8 merge or upload preference yet: adopt only if the 3-seed greedy total is greater than stage 7 at 95/384, then package merge/upload separately.
+
+```bat
+git pull origin work
+cd competition\santa_rsi
+set MODAL_IMAGE_BUILDER_VERSION=2025.06
+modal run modal_app.py --mode sample-stage8 --confirm SPEND --run-id santa-rsi-v1 --seed 20261212 --sample-prompts 1024 --samples-per-prompt 4 --temperature 0.7 --curriculum standard --hardware H200
+modal run modal_app.py --mode prepare-stage8 --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode train-stage8 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 24 --variant lora-ep2
+modal run modal_app.py --mode eval-stage8 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage8 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage8 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+```

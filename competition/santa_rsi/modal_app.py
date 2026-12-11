@@ -21,6 +21,7 @@ MAX_STAGE4_STEPS = 80
 MAX_STAGE5_STEPS = 80
 MAX_STAGE6_STEPS = 80
 MAX_STAGE7_STEPS = 80
+MAX_STAGE8_STEPS = 80
 MIN_PREFIX_ROWS = 64
 MIN_REJECTION_SOLVED = 64
 SATURATION_SOLVED_RATE = 0.80
@@ -183,7 +184,7 @@ pad_token: {pad_token}
 
 
 def train_impl(run_id, seed, train_count, eval_count, max_steps, variant="full-ep8", smoke=False, train_rows_override=None, model_path=MODEL_ID, checkpoint_subdir="checkpoint", learning_rate=None, stage="stage1"):
-    step_cap = MAX_STAGE7_STEPS if stage == "stage7" else MAX_STAGE6_STEPS if stage == "stage6" else MAX_STAGE5_STEPS if stage == "stage5" else MAX_STAGE4_STEPS if stage == "stage4" else MAX_STAGE3_STEPS if stage == "stage3" else MAX_STAGE2_STEPS if stage == "stage2" else MAX_TRAIN_STEPS
+    step_cap = MAX_STAGE8_STEPS if stage == "stage8" else MAX_STAGE7_STEPS if stage == "stage7" else MAX_STAGE6_STEPS if stage == "stage6" else MAX_STAGE5_STEPS if stage == "stage5" else MAX_STAGE4_STEPS if stage == "stage4" else MAX_STAGE3_STEPS if stage == "stage3" else MAX_STAGE2_STEPS if stage == "stage2" else MAX_TRAIN_STEPS
     if max_steps < 1 or max_steps > step_cap:
         raise ValueError(f"max_steps must be between 1 and {step_cap}.")
     started = time.time()
@@ -848,6 +849,187 @@ def prepare_stage7(confirm: str, run_id: str):
     return prepare_stage7_impl(confirm, run_id)
 
 
+def sample_stage8_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum):
+    require_confirm(confirm)
+    if sample_prompts != 1024 or samples_per_prompt != 4 or temperature != 0.7 or curriculum != "standard":
+        raise ValueError("Stage8 sampling is fixed to 1024 prompts x 4 candidates at temperature 0.7, standard curriculum.")
+    directory = run_dir(run_id)
+    prior_eval_path = directory / "eval" / "stage7-seed42.json"
+    if prior_eval_path.exists():
+        prior_eval = json.loads(prior_eval_path.read_text(encoding="utf-8"))
+        if prior_eval.get("solved_rate", 0) >= SATURATION_SOLVED_RATE:
+            return {"run_id": run_id, "status": "skipped_saturation_gate", "prior_solved_rate": prior_eval["solved_rate"], "gate": SATURATION_SOLVED_RATE}
+    resolved_model = str(directory / "merged-stage7")
+    if not (Path(resolved_model) / "config.json").exists():
+        raise FileNotFoundError("Stage8 sampling requires merged-stage7; run --mode merge-stage7 first.")
+    import torch
+
+    from santa_synthetic import generate_split, known_identities, select_rejection_rows, verify_answer
+
+    started = time.time()
+    torch.manual_seed(seed)
+    model, tokenizer, base_model = load_model(resolved_model)
+    seen = known_identities()
+    data_dir = directory / "data"
+    if data_dir.exists():
+        for candidate_path in data_dir.glob("*candidates.jsonl"):
+            if candidate_path.name == "stage8-candidates.jsonl":
+                continue
+            for line in candidate_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    identity = json.loads(line).get("identity")
+                    if identity:
+                        seen.add(identity)
+    prompt_rows = generate_split(seed, sample_prompts, set(seen))
+    if {row["identity"] for row in prompt_rows} & seen:
+        raise ValueError("Stage8 prompts overlap known or previously sampled identities.")
+    candidates_by_prompt = generate_candidates(model, tokenizer, prompt_rows, samples_per_prompt, temperature)
+    selected = select_rejection_rows(prompt_rows, candidates_by_prompt)
+    all_candidates = [candidate for candidates in candidates_by_prompt for candidate in candidates]
+    candidate_solved = sum(
+        verify_answer(row["starts"], row["targets"], candidate)
+        for row, candidates in zip(prompt_rows, candidates_by_prompt)
+        for candidate in candidates
+    )
+    greedy_solved = sum(
+        verify_answer(row["starts"], row["targets"], candidates[0])
+        for row, candidates in zip(prompt_rows, candidates_by_prompt)
+    )
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with (data_dir / "stage8-prompts.jsonl").open("w", encoding="utf-8") as handle:
+        for row in prompt_rows:
+            handle.write(json.dumps(row) + "\n")
+    with (data_dir / "stage8-candidates.jsonl").open("w", encoding="utf-8") as handle:
+        for row, candidates in zip(prompt_rows, candidates_by_prompt):
+            handle.write(json.dumps({"identity": row["identity"], "candidates": candidates}) + "\n")
+    result = {
+        "run_id": run_id,
+        "status": "sampled_ready_for_prepare_stage8" if len(selected) >= MIN_REJECTION_SOLVED else "insufficient_stage8_do_not_prepare",
+        "stage": "fresh_preference_sampling_stage8",
+        "source_checkpoint": resolved_model,
+        "source_stage": "stage7",
+        "base_model": base_model,
+        "seed": seed,
+        "sample_prompts": sample_prompts,
+        "samples_per_prompt": samples_per_prompt,
+        "generations": sample_prompts * samples_per_prompt,
+        "temperature": temperature,
+        "curriculum": curriculum,
+        "candidates_per_prompt": "1 greedy + 3 sampled",
+        "unique_solved_prompts": len(selected),
+        "pass_at_k_rate": len(selected) / sample_prompts,
+        "greedy_solved_prompts": greedy_solved,
+        "greedy_solved_rate": greedy_solved / sample_prompts,
+        "candidate_solved": candidate_solved,
+        "candidate_solved_rate": candidate_solved / len(all_candidates),
+        "min_rejection_solved": MIN_REJECTION_SOLVED,
+        "saturation_gate": SATURATION_SOLVED_RATE,
+        "elapsed_seconds": round(time.time() - started, 3),
+    }
+    (directory / "sampling-stage8-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    volume.commit()
+    return result
+
+
+def prepare_stage8_impl(confirm, run_id):
+    require_confirm(confirm)
+    import random
+
+    from santa_synthetic import known_identities, select_rejection_rows, verify_answer, write_train_jsonl
+
+    directory = run_dir(run_id)
+    sampling = json.loads((directory / "sampling-stage8-result.json").read_text(encoding="utf-8"))
+    if sampling.get("source_stage") != "stage7" or not str(sampling.get("source_checkpoint", "")).endswith("merged-stage7"):
+        raise ValueError("Stage8 requires fresh candidates sampled from merged-stage7.")
+    if sampling.get("sample_prompts") != 1024 or sampling.get("samples_per_prompt") != 4 or sampling.get("temperature") != 0.7 or sampling.get("curriculum") != "standard":
+        raise ValueError("Stage8 sampling configuration does not match 1024x4 at temperature 0.7, standard curriculum.")
+    seed = sampling["seed"]
+    prompt_rows = [
+        json.loads(line)
+        for line in (directory / "data" / "stage8-prompts.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    candidate_rows = [
+        json.loads(line)
+        for line in (directory / "data" / "stage8-candidates.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    if len(prompt_rows) != 1024 or len(candidate_rows) != 1024:
+        raise ValueError("Stage8 requires exactly 1024 prompt and candidate rows.")
+    identities = [row["identity"] for row in prompt_rows]
+    if len(set(identities)) != len(identities):
+        raise ValueError("Stage8 prompt identities are not unique.")
+    if set(identities) & known_identities():
+        raise ValueError("Stage8 prompts overlap known train/eval identities.")
+    if [row["identity"] for row in candidate_rows] != identities:
+        raise ValueError("Stage8 candidate identities do not match sampled prompts.")
+    if any(len(row["candidates"]) != 4 for row in candidate_rows):
+        raise ValueError("Stage8 requires exactly 4 candidates per prompt.")
+    candidates_by_prompt = [row["candidates"] for row in candidate_rows]
+    selected = select_rejection_rows(prompt_rows, candidates_by_prompt)
+    selected_by_identity = {row["identity"]: row for row in selected}
+    pair_identities = set()
+    rejected_near_misses = 0
+    rejected_answers = set()
+    hard_candidates = []
+    for row, candidates in zip(prompt_rows, candidates_by_prompt):
+        near_miss_hits = 0
+        for candidate in candidates:
+            answer = candidate.strip()
+            if verify_answer(row["starts"], row["targets"], answer):
+                continue
+            prefix = valid_prefix(row, candidate)
+            if prefix is not None and len(prefix[0]) >= 2:
+                near_miss_hits = max(near_miss_hits, len(prefix[0]))
+                rejected_near_misses += 1
+                rejected_answers.add((row["identity"], answer))
+        if row["identity"] in selected_by_identity:
+            if near_miss_hits >= 2:
+                pair_identities.add(row["identity"])
+        else:
+            hard_candidates.append((near_miss_hits, max(row["targets"]), row["identity"], row))
+    hard_candidates.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    hard_gold = [item[3] for item in hard_candidates[: len(selected)]]
+    rows = []
+    for row in selected:
+        weight = 4 if row["identity"] in pair_identities else 2
+        rows.extend([dict(row, source="preference_weighted_chosen")] * weight)
+    rows.extend(dict(row, source="hard_gold_replay") for row in hard_gold)
+    if any((row["identity"], row["answer"].strip()) in rejected_answers for row in rows):
+        raise ValueError("Rejected near-miss trajectory leaked into stage8 SFT rows.")
+    random.Random(seed).shuffle(rows)
+    write_train_jsonl(rows, directory / "data" / "stage8-train.jsonl")
+    ready = len(selected) >= MIN_REJECTION_SOLVED and len(pair_identities) >= MIN_REJECTION_SOLVED and bool(hard_gold)
+    result = {
+        "run_id": run_id,
+        "status": "ready_for_stage8" if ready else "insufficient_stage8_do_not_train",
+        "stage": "preference_weighted_sft_stage8",
+        "method": "preference_weighted_sft_not_dpo",
+        "source_checkpoint": str(directory / "merged-stage7"),
+        "seed": seed,
+        "sample_prompts": len(prompt_rows),
+        "unique_solved_prompts": len(selected),
+        "preference_pair_prompts": len(pair_identities),
+        "rejected_near_miss_candidates_excluded": rejected_near_misses,
+        "chosen_weight_with_near_miss": 4,
+        "chosen_weight_without_near_miss": 2,
+        "hard_gold_prompts": len(hard_gold),
+        "hard_gold_weight": 1,
+        "stage8_rows": len(rows),
+        "min_chosen_prompts": MIN_REJECTION_SOLVED,
+        "min_preference_pair_prompts": MIN_REJECTION_SOLVED,
+    }
+    (directory / "rejection-stage8-result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    volume.commit()
+    return result
+
+
+@app.function(image=hopper_image, cpu=2, memory=4096, volumes={"/mnt/halo": volume}, timeout=30 * 60, retries=0, max_containers=1)
+def prepare_stage8(confirm: str, run_id: str):
+    return prepare_stage8_impl(confirm, run_id)
+
+
+
 def solver_answer(starts, targets, width=3000, max_steps=6):
     from santa_synthetic import apply_op
 
@@ -937,7 +1119,7 @@ def train_rejection_stage_impl(confirm, run_id, seed, max_steps, variant, stage=
     if not rejection_path.exists():
         raise FileNotFoundError(f"{stage} requires rejection sampling first.")
     rejection = json.loads(rejection_path.read_text(encoding="utf-8"))
-    if stage in {"stage4", "stage5", "stage6", "stage7"}:
+    if stage in {"stage4", "stage5", "stage6", "stage7", "stage8"}:
         merged = Path(rejection.get("source_checkpoint", ""))
     else:
         merged = directory / ("merged" if stage == "stage2" else "merged-stage2")
@@ -999,6 +1181,8 @@ def evaluate_impl(
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage6", "merged-stage6"))
     elif model_path == "stage7":
         resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage7", "merged-stage7"))
+    elif model_path == "stage8":
+        resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage8", "merged-stage8"))
     elif model_path == "soup345":
         resolved_model = str(directory / "merged-soup345")
     else:
@@ -1037,7 +1221,7 @@ def evaluate_impl(
                     "exact": text.strip() == row["answer"].strip(),
                 }
             )
-    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "stage6", "stage7", "soup345", "adapter", "merged"} else "trained"
+    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "stage6", "stage7", "stage8", "soup345", "adapter", "merged"} else "trained"
     result = {
         "run_id": run_id,
         "label": label,
@@ -1200,6 +1384,29 @@ def train_stage7_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: 
 
 
 TRAIN_STAGE7_FUNCTIONS = {"lora-ep2": train_stage7_lora_ep2, "lora-ep2-b200": train_stage7_lora_ep2_b200}
+
+@app.function(image=hopper_image, gpu="H200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=90 * 60, retries=0, max_containers=1)
+def sample_stage8_h200(confirm: str, run_id: str, seed: int, sample_prompts: int, samples_per_prompt: int, temperature: float, curriculum: str):
+    return sample_stage8_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
+
+
+@app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=90 * 60, retries=0, max_containers=1)
+def sample_stage8_b200(confirm: str, run_id: str, seed: int, sample_prompts: int, samples_per_prompt: int, temperature: float, curriculum: str):
+    return sample_stage8_impl(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
+
+
+@train_function(hopper_image, "H200:2", 2 * 60 * 60)
+def train_stage8_lora_ep2(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2", stage="stage8")
+
+
+@train_function(blackwell_image, "B200:2", 2 * 60 * 60)
+def train_stage8_lora_ep2_b200(confirm: str, run_id: str, seed: int, max_steps: int):
+    return train_rejection_stage_impl(confirm, run_id, seed, max_steps, "lora-ep2-b200", stage="stage8")
+
+
+TRAIN_STAGE8_FUNCTIONS = {"lora-ep2": train_stage8_lora_ep2, "lora-ep2-b200": train_stage8_lora_ep2_b200}
+
 
 @app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=60 * 60, retries=0, max_containers=1)
 def evaluate_b200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str):
@@ -1597,6 +1804,10 @@ def main(
                     "train_stage7": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, from merged-stage3, LR 5e-05, at most {MAX_STAGE7_STEPS} steps",
                     "eval_stage7": f"1x {hardware}, {eval_n} rows, same greedy protocol",
                     "merge_stage7": "CPU streaming merge of checkpoint-stage7 adapter onto its declared merged-stage3 base, writing merged-stage7",
+                    "sample_stage8": f"1x {hardware}, fresh 1024 prompts x 4 candidates (1 greedy + 3 at temperature 0.7) from merged-stage7, identity-disjoint from known and previously sampled prompts, 90 minute timeout",
+                    "prepare_stage8": "CPU preference-weighted SFT data from fresh stage8 candidates: shortest chosen x4 when a same-prompt near-miss hits >=2 targets else x2, hard gold x1 capped at chosen count, rejected near-misses excluded; ready only with >=64 chosen and >=64 pair prompts; not DPO",
+                    "train_stage8": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, from merged-stage7, LR 5e-05, at most {MAX_STAGE8_STEPS} steps",
+                    "eval_stage8": f"1x {hardware}, {eval_n} rows, same greedy protocol; adopt only above stage7 95/384",
                     "retries": 0,
                     "max_containers": 1,
                 },
@@ -1689,10 +1900,21 @@ def main(
         result = evaluate.remote(confirm, run_id, seed, eval_n, "stage7")
     elif mode == "merge-stage7":
         result = merge_adapter.remote(confirm, run_id, "checkpoint-stage7", "merged-stage7", "merged-stage3")
+    elif mode == "sample-stage8":
+        sampler = sample_stage8_b200 if hardware == "B200" else sample_stage8_h200
+        result = sampler.remote(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
+    elif mode == "prepare-stage8":
+        result = prepare_stage8.remote(confirm, run_id)
+    elif mode == "train-stage8":
+        if variant not in TRAIN_STAGE8_FUNCTIONS:
+            raise ValueError("train-stage8 requires lora-ep2 or lora-ep2-b200")
+        result = TRAIN_STAGE8_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
+    elif mode == "eval-stage8":
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage8")
     elif mode == "make-soup345":
         result = make_soup345.remote(confirm, run_id)
     elif mode == "eval-soup345":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "soup345")
     else:
-        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, eval-stage5, prepare-stage6, train-stage6, eval-stage6, prepare-stage7, train-stage7, eval-stage7, merge-stage7, make-soup345, or eval-soup345")
+        raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, eval-stage5, prepare-stage6, train-stage6, eval-stage6, prepare-stage7, train-stage7, eval-stage7, merge-stage7, sample-stage8, prepare-stage8, train-stage8, eval-stage8, make-soup345, or eval-soup345")
     print(json.dumps(result, indent=2))
