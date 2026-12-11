@@ -6,7 +6,7 @@ Team lead: @eyesquareai
 
 This submission is for the White Circle Halo Competition, post-training track `ft-gemma`. We post-trained `google/gemma-4-26B-A4B-it` to synthesize short register programs for synthetic arithmetic puzzles. The central question was not whether a model can memorize answers, but whether an exact verifier can turn the model's own successful attempts into better training data for the next generation.
 
-The adopted stage 7 model solved **95/384 (24.740%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model. Stage 7 has been adopted, merged, and published as the public Hugging Face checkpoint.
+The adopted stage 8 model solved **98/384 (25.521%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model and **95/384 (24.740%)** for stage 7. Stage 8 is adopted; its merge and Hugging Face upload are pending, so stage 7 remains the currently published public checkpoint until that upload completes.
 
 ## The task and why it is difficult
 
@@ -42,7 +42,7 @@ Within that boundary, the experiment demonstrates several transferable ideas:
 
 1. **A verifier can create curriculum.** When a task has a cheap exact checker, sampled attempts can be filtered without human labels. Correct self-generated trajectories become training data; failed attempts can identify where the model is close but incomplete.
 2. **The model can learn from its own distribution.** Rejection sampling selected programs the current model could already sometimes produce. Training on those programs made successful behaviour more likely under greedy decoding.
-3. **Near misses carry useful information.** Stage 7 improved after giving extra weight to solved trajectories for prompts where the model also produced a two-target near miss. Those prompts mark a capability boundary: the model had part of the plan, but needed the completing route reinforced.
+3. **Near misses carry useful information.** Stages 7 and 8 improved after giving extra weight to solved trajectories for prompts where the model also produced a two-target near miss. Those prompts mark a capability boundary: the model had part of the plan, but needed the completing route reinforced.
 4. **Shortest is not always most learnable.** A deterministic solver produced short canonical paths in stage 6, yet performance fell sharply. Paths that are optimal for a solver may use helpers that are unnatural or hard for the model to predict. Training data should be correct, but also reachable from the model's current policy.
 5. **Partial progress can mislead.** Prefix training improved some format and arithmetic measures but worsened completion within eight steps. Optimizing a proxy—reaching a subset of targets—can weaken the full-task objective.
 6. **Program synthesis is a useful RSI testbed.** The task combines search, state tracking, exact execution, and a clear success criterion. Similar verifier-guided loops could apply to code repair, formal proof steps, spreadsheet formulas, robot action sequences, or scientific experiment plans where outcomes can be checked automatically. Those transfers remain hypotheses until tested in their own domains.
@@ -71,6 +71,7 @@ Stage 5   86  |█████████████████████�
 Soup345   89  |██████████████████████████████
 Stage 6   71  |████████████████████████
 Stage 7   95  |████████████████████████████████
+Stage 8   98  |█████████████████████████████████
 ```
 
 | Model / candidate | Seed 42 | Seed 43 | Seed 44 | Total solved | Solved rate | Status |
@@ -83,9 +84,10 @@ Stage 7   95  |█████████████████████�
 | Stage 5: hard completion | 29/128 | 27/128 | 30/128 | 86/384 | 22.396% | Not adopted |
 | Soup345 | 31/128 | 28/128 | 30/128 | 89/384 | 23.177% | Tie; not adopted |
 | Stage 6: solver-canonical | 20/128 | 26/128 | 25/128 | 71/384 | 18.490% | Not adopted |
-| **Stage 7: preference-weighted SFT** | **31/128** | **31/128** | **33/128** | **95/384** | **24.740%** | **Adopted and published** |
+| Stage 7: preference-weighted SFT | 31/128 | 31/128 | 33/128 | 95/384 | 24.740% | Superseded by stage 8; currently published |
+| **Stage 8: fresh preference iteration** | **33/128** | **35/128** | **30/128** | **98/384** | **25.521%** | **Adopted; HF upload pending** |
 
-The adoption rule for later candidates was strict: a candidate had to exceed the incumbent's 89/384. A tie was not enough. This avoided replacing the submission for noise-level changes or a more stable but no better checkpoint.
+The adoption rule for later candidates was strict: a candidate had to exceed the incumbent. Stage 7 had to exceed 89/384 and stage 8 had to exceed stage 7's 95/384. A tie was not enough. This avoided replacing the submission for noise-level changes or a more stable but no better checkpoint.
 
 ## Stage-by-stage method
 
@@ -153,6 +155,12 @@ This is preference-weighted SFT, not DPO: there is no pairwise preference loss a
 
 Stage 7 scored 31/128, 31/128, and 33/128, for 95/384. It exceeded stage 3 by six puzzles and was adopted. The consistency across seeds is encouraging, although the margin is still small enough that more eval seeds would be valuable.
 
+### Stage 8: fresh preference iteration
+
+Stage 8 repeated the stage 7 principle from the adopted merged stage 7 checkpoint, but sampled fresh identity-disjoint prompts rather than reusing the stage 4 candidate pool. Sampling used 1,024 standard prompts with four candidates each (one greedy and three at temperature 0.7), excluding known train/eval and previously sampled identities. Preparation again weighted the shortest verifier-solved chosen trajectory x4 when the same prompt had a near miss reaching at least two targets, otherwise x2, with hard gold replay x1 capped at the chosen-prompt count and rejected near misses excluded. Training branched from merged stage 7 for 24 steps at learning rate `5e-05`.
+
+Stage 8 scored 33/128, 35/128, and 30/128, for 98/384. It exceeded stage 7 by three puzzles and was adopted under the pre-registered >95/384 bar. The margin is small, so this is evidence that another fresh preference iteration did not collapse and produced a modest gain, not proof of a large capability jump.
+
 ## Failure diagnosis
 
 Diagnosis of stage 3's 295 unsolved eval puzzles showed:
@@ -172,7 +180,7 @@ Later candidates separated the failure modes:
 - Stage 5 slightly improved step efficiency but worsened arithmetic and large-target solving.
 - Soup345 improved format and incomplete-program failures but worsened step-budget failures.
 - Stage 6 worsened both completion and arithmetic, showing that solver paths were off-distribution for the model.
-- Stage 7's gain suggests that reinforcing model-reachable solved routes at near-miss boundaries is more effective than either subset curricula or solver imitation.
+- Stages 7 and 8 suggest that reinforcing model-reachable solved routes at near-miss boundaries is more effective than either subset curricula or solver imitation.
 
 ## Platforms used
 
@@ -201,7 +209,7 @@ Artifacts and links:
 - Writeup: https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeup
 - X post: https://x.com/LaoRay4/status/2131027352218128619
 
-Publication status: stage 7 was merged and uploaded to Hugging Face; the public model and dataset now correspond to the adopted 95/384 checkpoint.
+Publication status: stage 8 is adopted at 98/384, but merge-stage8 and the Hugging Face upload are pending. Until that upload completes, the public model and dataset correspond to stage 7 at 95/384.
 
 ## Data boundary and safety
 
@@ -213,17 +221,17 @@ The verifier is deterministic and local to the task. It does not execute arbitra
 
 - This is a synthetic micro-puzzle distribution: three starts, three targets, values capped by the generator, and an eight-step answer limit. It is far smaller than real Santa puzzles.
 - Exact-match rate was 0. The model learned to find verifier-valid alternatives, not to reproduce gold programs.
-- The final margin over stage 3 is six puzzles out of 384. Three seeds are consistent, but more seeds and fresh eval sets would strengthen the claim.
+- The final margin over stage 7 is three puzzles out of 384. More seeds and fresh eval sets would strengthen the claim.
 - There is no hard-curriculum stratified eval in the headline result, so hard-puzzle improvement is unproven.
 - There is no general regression benchmark in this writeup; improvement on this task should not be read as general reasoning improvement.
 - Rejection sampling can bias training toward prompts the model already solves. Replay and near-miss weighting mitigate that bias but do not eliminate it.
-- Stage 7 is preference-weighted SFT, not DPO or online RL. Rejected examples influence weighting and exclusion, not a pairwise loss.
+- Stages 7 and 8 are preference-weighted SFT, not DPO or online RL. Rejected examples influence weighting and exclusion, not a pairwise loss.
 
 ## Future work
 
 The most informative next steps would be:
 
-1. Evaluate stage 7 on more seeds and a stratified hard set with more starts, targets, larger values, and longer gold programs.
+1. Evaluate stage 8 on more seeds and a stratified hard set with more starts, targets, larger values, and longer gold programs.
 2. Add remaining-target state to the trajectory format and test whether explicit state tracking improves completion without turning eval into harness-assisted search.
 3. Compare preference-weighted SFT with true DPO or another pairwise objective using the same chosen/rejected candidate pool.
 4. Measure diversity collapse across rejection generations and add a saturation or diversity gate before another loop.
@@ -232,4 +240,4 @@ The most informative next steps would be:
 
 ## Conclusion
 
-The strongest result is not simply that stage 7 reached 95/384. It is the pattern across stages: trajectory SFT created the capability, two verifier rejection-sampling generations improved it, several plausible curricula failed for diagnosable reasons, and near-miss-aware weighting of the model's own solved trajectories produced the best checkpoint. That is a compact, measurable example of verifier-guided RSI post-training—and a reminder that the quality of the feedback loop matters as much as the quantity of generated data.
+The strongest result is not simply that stage 8 reached 98/384. It is the pattern across stages: trajectory SFT created the capability, two verifier rejection-sampling generations improved it, several plausible curricula failed for diagnosable reasons, and two near-miss-aware preference-weighted iterations produced the best checkpoint. That is a compact, measurable example of verifier-guided RSI post-training—and a reminder that the quality of the feedback loop matters as much as the quantity of generated data.
