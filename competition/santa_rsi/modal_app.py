@@ -1504,7 +1504,7 @@ def evaluate_impl(
     elif model_path == "soup-moonshot":
         resolved_model = str(directory / "merged-candidate-soup-moonshot")
     elif model_path == "stage9":
-        resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage9", "merged-candidate-stage9"))
+        resolved_model = str(latest_checkpoint(run_id, "checkpoint-stage9", "merged-stage9"))
     else:
         resolved_model = model_path
     model, tokenizer, base_model = load_model(resolved_model)
@@ -1929,11 +1929,16 @@ SFT on fresh identity-disjoint candidates sampled from merged
 stage 7. Soup78 then equally averaged merged stage 7 and
 stage 8 (99/384), and the compressed moonshot branched from
 soup78 with stratified fresh sampling by target magnitude and
-step-efficiency-weighted preference SFT. Held-out greedy solved
-rate over seeds 42/43/44, 128 rows each: base 6/384, stage 1
-60/384, stage 2 72/384, stage 3 89/384, stage 7 95/384,
-stage 8 98/384, soup78 99/384, moonshot 102/384 (adopted and
-published checkpoint), exact-match rate 0. The
+step-efficiency-weighted preference SFT. Stage 9 then branched
+from merged moonshot with completion-focused stratified
+preference SFT: chosen trajectories of at most 8 steps, magnitude
+weights small x1 / mid x2 / large x3, step factor x2 for at most
+7 steps or x1 for 8 steps, capped at 6 repeats. Held-out greedy
+solved rate over seeds 42/43/44, 128 rows each: base 6/384,
+stage 1 60/384, stage 2 72/384, stage 3 89/384, stage 7
+95/384, stage 8 98/384, soup78 99/384, moonshot 102/384
+(superseded), stage 9 113/384 (39/36/38 by seed; adopted
+checkpoint), exact-match rate 0. The
 >120/384 moonshot target was not reached. Soup-moonshot
 (soup78+moonshot average) scored 96/384 and was rejected:
 too_many_steps 188 versus moonshot 174, valid-but-incomplete
@@ -1968,9 +1973,11 @@ plus gold replay data; `stage3-train.jsonl` is the second rejection-sampling rou
 `stage7-train.jsonl` is the previous adopted
 preference-weighted SFT data (not DPO), and
 `stage8-train.jsonl` is the fresh-candidate preference-weighted
-SFT data, and `moonshot-train.jsonl`, when present, is the adopted
-stratified magnitude- and step-weighted preference SFT data from
-soup78; rejected near-miss trajectories are excluded. No Santa scored or practice puzzles,
+SFT data, `moonshot-train.jsonl` is the superseded stratified
+magnitude- and step-weighted preference SFT data from soup78, and
+`stage9-train.jsonl`, when present, is the adopted
+completion-focused stratified preference SFT data from merged
+moonshot; rejected near-miss trajectories are excluded. No Santa scored or practice puzzles,
 frontier programs, or derivatives of them are included.
 """
 
@@ -2004,12 +2011,13 @@ def upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public):
     if not token:
         raise ValueError("huggingface-secret must provide HF_TOKEN.")
     directory = run_dir(run_id)
+    merged_stage9 = directory / "merged-stage9"
     merged_moonshot = directory / "merged-moonshot"
     merged_stage8 = directory / "merged-stage8"
     merged_stage7 = directory / "merged-stage7"
     merged_stage4 = directory / "merged-stage4"
     merged_stage3 = directory / "merged-stage3"
-    merged = merged_moonshot if (merged_moonshot / "config.json").exists() else merged_stage8 if (merged_stage8 / "config.json").exists() else merged_stage7 if (merged_stage7 / "config.json").exists() else merged_stage4 if (merged_stage4 / "config.json").exists() else merged_stage3 if (merged_stage3 / "config.json").exists() else directory / "merged-stage2"
+    merged = merged_stage9 if (merged_stage9 / "config.json").exists() else merged_moonshot if (merged_moonshot / "config.json").exists() else merged_stage8 if (merged_stage8 / "config.json").exists() else merged_stage7 if (merged_stage7 / "config.json").exists() else merged_stage4 if (merged_stage4 / "config.json").exists() else merged_stage3 if (merged_stage3 / "config.json").exists() else directory / "merged-stage2"
     if not (merged / "config.json").exists():
         raise FileNotFoundError("Run --mode merge-stage2 first.")
     stage2_data = directory / "data" / "stage2-train.jsonl"
@@ -2019,7 +2027,7 @@ def upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public):
 
     dataset_dir = directory / "hf-dataset-upload"
     dataset_dir.mkdir(parents=True, exist_ok=True)
-    for stale_name in ("stage4-train.jsonl", "stage7-train.jsonl", "stage8-train.jsonl", "moonshot-train.jsonl"):
+    for stale_name in ("stage4-train.jsonl", "stage7-train.jsonl", "stage8-train.jsonl", "moonshot-train.jsonl", "stage9-train.jsonl"):
         (dataset_dir / stale_name).unlink(missing_ok=True)
     train_rows, _ = generate_dataset(42, 8192, 0)
     write_train_jsonl(train_rows, dataset_dir / "train.jsonl")
@@ -2031,20 +2039,25 @@ def upload_hf_impl(confirm, run_id, model_repo, dataset_repo, public):
     if merged == merged_stage4 and stage4_data.exists():
         (dataset_dir / "stage4-train.jsonl").write_bytes(stage4_data.read_bytes())
     stage7_data = directory / "data" / "stage7-train.jsonl"
-    if merged in {merged_stage7, merged_stage8, merged_moonshot}:
+    if merged in {merged_stage7, merged_stage8, merged_moonshot, merged_stage9}:
         if not stage7_data.exists():
             raise FileNotFoundError(f"Missing stage7 dataset: {stage7_data}")
         (dataset_dir / "stage7-train.jsonl").write_bytes(stage7_data.read_bytes())
     stage8_data = directory / "data" / "stage8-train.jsonl"
-    if merged in {merged_stage8, merged_moonshot}:
+    if merged in {merged_stage8, merged_moonshot, merged_stage9}:
         if not stage8_data.exists():
             raise FileNotFoundError(f"Missing stage8 dataset: {stage8_data}")
         (dataset_dir / "stage8-train.jsonl").write_bytes(stage8_data.read_bytes())
     moonshot_data = directory / "data" / "moonshot-train.jsonl"
-    if merged == merged_moonshot:
+    if merged in {merged_moonshot, merged_stage9}:
         if not moonshot_data.exists():
             raise FileNotFoundError(f"Missing moonshot dataset: {moonshot_data}")
         (dataset_dir / "moonshot-train.jsonl").write_bytes(moonshot_data.read_bytes())
+    stage9_data = directory / "data" / "stage9-train.jsonl"
+    if merged == merged_stage9:
+        if not stage9_data.exists():
+            raise FileNotFoundError(f"Missing stage9 dataset: {stage9_data}")
+        (dataset_dir / "stage9-train.jsonl").write_bytes(stage9_data.read_bytes())
     (dataset_dir / "README.md").write_text(DATASET_CARD, encoding="utf-8")
     (merged / "README.md").write_text(MODEL_CARD, encoding="utf-8")
     from huggingface_hub import HfApi
@@ -2270,7 +2283,7 @@ def main(
                     "sample_rejection": f"1x {hardware}, {sample_prompts} fresh prompts x {samples_per_prompt} samples at temperature {temperature}, verifier-filtered, curriculum {curriculum}, 90 minute timeout, saturation gate {SATURATION_SOLVED_RATE}, minimum {MIN_REJECTION_SOLVED} unique solved prompts",
                     "train_stage2": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, rejection rows x2 plus equal gold replay, LR 5e-05, at most {MAX_STAGE2_STEPS} steps, requires merged stage1 and ready rejection gate",
                     "eval_stage2": f"1x {hardware}, {eval_n} rows, same greedy protocol as eval-trained",
-                    "upload_hf": "CPU upload of merged-moonshot if present else merged-stage8 if present else merged-stage7 if present else merged-stage4 if present else merged-stage3 if present else merged-stage2 model and synthetic dataset to HF, private unless --public",
+                    "upload_hf": "CPU upload of merged-stage9 if present else merged-moonshot if present else merged-stage8 if present else merged-stage7 if present else merged-stage4 if present else merged-stage3 if present else merged-stage2 model and synthetic dataset to HF, private unless --public",
                     "sample_rejection_stage3": f"1x {hardware}, {sample_prompts} fresh prompts x {samples_per_prompt} from merged-stage2, verifier-filtered, 90 minute timeout, gates as stage2",
                     "train_stage3": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, selected x2 plus equal replay incl unsolved gold, LR 5e-05, at most {MAX_STAGE3_STEPS} steps",
                     "eval_stage3": f"1x {hardware}, {eval_n} rows, same greedy protocol",
@@ -2291,15 +2304,15 @@ def main(
                     "sample_moonshot": f"1x {hardware}, fresh stratified 2048 prompts (small/mid/large 410/819/819) x 4 candidates (1 greedy + 3 at temperature 0.7) from merged-candidate-soup78, identity-disjoint from known and previously sampled prompts, 4 hour timeout",
                     "prepare_moonshot": "CPU stratified preference-weighted SFT data: chosen verifier-solved <=7 steps only; pair weights small/mid/large 1/2/3 times step factor <=6 x2 or 7 x1 capped at 6, non-pair chosen x1, unsolved gold x1 capped at chosen count, rejected near-misses excluded; ready only with >=64 large and >=128 total pair prompts; not DPO",
                     "train_moonshot": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, from merged-candidate-soup78, LoRA r64 attention-only, LR 5e-05, at most {MAX_MOONSHOT_STEPS} steps",
-                    "eval_moonshot": f"1x {hardware}, {eval_n} rows, same greedy protocol; adopted at 102/384 above soup78 99/384, target above 120/384 not reached",
-                    "merge_moonshot": "CPU streaming merge of checkpoint-moonshot adapter onto its declared merged-candidate-soup78 base, writing merged-moonshot; upload-hf then prefers it",
+                    "eval_moonshot": f"1x {hardware}, {eval_n} rows, same greedy protocol; scored 102/384 above soup78 99/384 and was superseded by stage9 113/384, target above 120/384 not reached",
+                    "merge_moonshot": "CPU streaming merge of checkpoint-moonshot adapter onto its declared merged-candidate-soup78 base, writing merged-moonshot",
                     "make_soup_moonshot": "CPU equal-weight average of merged-candidate-soup78 and merged-moonshot into merged-candidate-soup-moonshot; candidate probe only, never an upload preference",
                     "eval_soup_moonshot": f"1x {hardware}, {eval_n} rows, same greedy protocol; scored 96/384 and rejected below moonshot 102/384",
-                    "sample_stage9": f"1x {hardware}, fresh stratified 2048 prompts (small/mid/large 410/819/819) x 4 candidates (1 greedy + 3 at temperature 0.7) from merged-moonshot, identity-disjoint from known and previously sampled prompts, 4 hour timeout; candidate pending",
+                    "sample_stage9": f"1x {hardware}, fresh stratified 2048 prompts (small/mid/large 410/819/819) x 4 candidates (1 greedy + 3 at temperature 0.7) from merged-moonshot, identity-disjoint from known and previously sampled prompts, 4 hour timeout; adopted at 113/384",
                     "prepare_stage9": "CPU completion-focused preference-weighted SFT data: chosen verifier-solved <=8 steps; pair weights small/mid/large 1/2/3 times step factor <=7 x2 or 8 x1 capped at 6, non-pair chosen x1, unsolved gold x1 capped at chosen count, rejected near-misses excluded; ready only with >=64 large and >=128 total pair prompts; not DPO",
                     "train_stage9": f"{VARIANTS[variant]['gpu'] if variant in VARIANTS else variant}, from merged-moonshot, LoRA r64 attention-only, LR 5e-05, at most {MAX_STAGE9_STEPS} steps",
-                    "eval_stage9": f"1x {hardware}, {eval_n} rows, same greedy protocol; candidate only, adopt only above moonshot 102/384",
-                    "merge_stage9": "CPU streaming merge of checkpoint-stage9 adapter onto its declared merged-moonshot base, writing merged-candidate-stage9; candidate only, never an upload-hf preference until eval exceeds 102/384",
+                    "eval_stage9": f"1x {hardware}, {eval_n} rows, same greedy protocol; adopted at 113/384 above moonshot 102/384",
+                    "merge_stage9": "CPU streaming merge of checkpoint-stage9 adapter onto its declared merged-moonshot base, writing merged-stage9; upload-hf then prefers it",
                     "retries": 0,
                     "max_containers": 1,
                 },
@@ -2442,7 +2455,7 @@ def main(
     elif mode == "eval-stage9":
         result = evaluate.remote(confirm, run_id, seed, eval_n, "stage9")
     elif mode == "merge-stage9":
-        result = merge_adapter.remote(confirm, run_id, "checkpoint-stage9", "merged-candidate-stage9", "merged-moonshot")
+        result = merge_adapter.remote(confirm, run_id, "checkpoint-stage9", "merged-stage9", "merged-moonshot")
     else:
         raise ValueError("mode must be preflight, smoke, train, eval-base, eval-trained, eval-adapter, eval-merged, sample-rejection, train-stage2, eval-stage2, merge, merge-stage2, sample-rejection-stage3, train-stage3, eval-stage3, merge-stage3, sample-prefix-stage4, train-stage4, eval-stage4, merge-stage4, upload-hf, diagnose-eval, prepare-stage5, train-stage5, eval-stage5, prepare-stage6, train-stage6, eval-stage6, prepare-stage7, train-stage7, eval-stage7, merge-stage7, sample-stage8, prepare-stage8, train-stage8, eval-stage8, merge-stage8, make-soup345, eval-soup345, make-soup78, eval-soup78, sample-moonshot, prepare-moonshot, train-moonshot, eval-moonshot, merge-moonshot, make-soup-moonshot, eval-soup-moonshot, sample-stage9, prepare-stage9, train-stage9, eval-stage9, or merge-stage9")
     print(json.dumps(result, indent=2))

@@ -6,7 +6,7 @@ Team lead: @eyesquareai
 
 This submission is for the White Circle Halo Competition, post-training track `ft-gemma`. We post-trained `google/gemma-4-26B-A4B-it` to synthesize short register programs for synthetic arithmetic puzzles. The central question was not whether a model can memorize answers, but whether an exact verifier can turn the model's own successful attempts into better training data for the next generation.
 
-The adopted moonshot model solved **102/384 (26.562%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model, **98/384 (25.521%)** for stage 8, and **99/384 (25.781%)** for soup78. Moonshot is adopted, merged, and published on Hugging Face as merged-moonshot (private: false); the soup-moonshot probe scored 96/384 and was rejected. The >120/384 moonshot target was not reached.
+The adopted stage 9 model solved **113/384 (29.427%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model, **98/384 (25.521%)** for stage 8, **99/384 (25.781%)** for soup78, and **102/384 (26.562%)** for moonshot. Stage 9 is adopted; merge and Hugging Face upload of merged-stage9 are pending, and moonshot remains the published checkpoint (merged-moonshot, private: false) until that upload completes. The soup-moonshot probe scored 96/384 and was rejected. The >120/384 target was not reached.
 
 ## The task and why it is difficult
 
@@ -75,6 +75,7 @@ Stage 8   98  |█████████████████████�
 Soup78    99  |█████████████████████████████████
 Moonshot 102  |██████████████████████████████████
 Soup-moonshot 96 |████████████████████████████████
+Stage 9  113  |█████████████████████████████████████
 ```
 
 | Model / candidate | Seed 42 | Seed 43 | Seed 44 | Total solved | Solved rate | Status |
@@ -88,12 +89,13 @@ Soup-moonshot 96 |████████████████████�
 | Soup345 | 31/128 | 28/128 | 30/128 | 89/384 | 23.177% | Tie; not adopted |
 | Stage 6: solver-canonical | 20/128 | 26/128 | 25/128 | 71/384 | 18.490% | Not adopted |
 | Stage 7: preference-weighted SFT | 31/128 | 31/128 | 33/128 | 95/384 | 24.740% | Superseded by stage 8 |
-| Stage 8: fresh preference iteration | 33/128 | 35/128 | 30/128 | 98/384 | 25.521% | Superseded by soup78 and moonshot |
-| Soup78: stage7+stage8 average | 33/128 | 33/128 | 33/128 | 99/384 | 25.781% | Superseded by moonshot |
-| **Moonshot: stratified weighted SFT** | **32/128** | **35/128** | **35/128** | **102/384** | **26.562%** | **Adopted and published** |
+| Stage 8: fresh preference iteration | 33/128 | 35/128 | 30/128 | 98/384 | 25.521% | Superseded by soup78, moonshot, and stage 9 |
+| Soup78: stage7+stage8 average | 33/128 | 33/128 | 33/128 | 99/384 | 25.781% | Superseded by moonshot and stage 9 |
+| Moonshot: stratified weighted SFT | 32/128 | 35/128 | 35/128 | 102/384 | 26.562% | Superseded by stage 9; published until stage 9 upload |
 | Soup-moonshot: soup78+moonshot average | 30/128 | 33/128 | 33/128 | 96/384 | 25.000% | Not adopted |
+| **Stage 9: completion-focused stratified SFT** | **39/128** | **36/128** | **38/128** | **113/384** | **29.427%** | **Adopted; merge/upload pending** |
 
-The adoption rule for later candidates was strict: a candidate had to exceed the incumbent. Stage 7 had to exceed 89/384, stage 8 had to exceed stage 7's 95/384, soup78 had to exceed stage 8's 98/384, moonshot had to exceed soup78's 99/384, and soup-moonshot had to exceed moonshot's 102/384. A tie was not enough. This avoided replacing the submission for noise-level changes or a more stable but no better checkpoint.
+The adoption rule for later candidates was strict: a candidate had to exceed the incumbent. Stage 7 had to exceed 89/384, stage 8 had to exceed stage 7's 95/384, soup78 had to exceed stage 8's 98/384, moonshot had to exceed soup78's 99/384, soup-moonshot had to exceed moonshot's 102/384, and stage 9 had to exceed moonshot's 102/384. A tie was not enough. This avoided replacing the submission for noise-level changes or a more stable but no better checkpoint.
 
 ## Stage-by-stage method
 
@@ -177,6 +179,12 @@ Moonshot scored 32/128, 35/128, and 35/128, for 102/384, exceeding soup78 under 
 
 A final equal-weight soup-moonshot average of soup78 and moonshot scored 30/128, 33/128, and 33/128, for 96/384, and was rejected under the >102/384 bar. Diagnosis versus moonshot showed valid-but-incomplete programs improving 54 to 41, but `too_many_steps` worsening 174 to 188; paired churn was moonshot-only 17 versus soup-moonshot-only 11. Averaging diluted moonshot's step-efficiency gain more than it recovered completion.
 
+### Stage 9: completion-focused stratified iteration
+
+Stage 9 branched from merged moonshot to target its completion trade-off. It sampled 2,048 fresh identity-disjoint prompts stratified 410/819/819 by small, medium, and large maximum target, with four candidates per prompt. Unlike moonshot's seven-step cap, the shortest verifier-solved chosen trajectory could use at most eight steps. Same-prompt near misses reaching at least two targets received magnitude weights small x1, medium x2, and large x3, multiplied by a step factor of x2 for at most seven steps or x1 for eight steps and capped at six repeats. Non-pair chosen trajectories and capped unsolved gold replay were x1; rejected near misses were excluded. Training ran for 48 steps at learning rate `5e-05` with LoRA r64 attention-only.
+
+Stage 9 scored 39/128, 36/128, and 38/128, for 113/384, exceeding moonshot under the >102/384 bar and becoming the adopted checkpoint; merge and Hugging Face upload are pending. Diagnosis versus moonshot showed valid-but-incomplete programs falling 54 to 36, format failures 36 to 26, and solved counts by maximum target rising from 24/52/26 to 27/56/30 for small/medium/large, while `too_many_steps` rose 174 to 185 and arithmetic mismatches rose 14 to 21. Unsolved puzzles hitting two of three targets fell 116 to 98, early DONE fell 13 to 9, and paired churn was stage9-only 23 versus moonshot-only 12. Relaxing the chosen-step cap recovered completion without giving back the solved-count gains.
+
 ## Failure diagnosis
 
 Diagnosis of stage 3's 295 unsolved eval puzzles showed:
@@ -197,7 +205,7 @@ Later candidates separated the failure modes:
 - Soup345 improved format and incomplete-program failures but worsened step-budget failures.
 - Stage 6 worsened both completion and arithmetic, showing that solver paths were off-distribution for the model.
 - Stages 7 and 8 suggest that reinforcing model-reachable solved routes at near-miss boundaries is more effective than either subset curricula or solver imitation.
-- Soup78 combined complementary stage 7/8 wins. Moonshot reduced step-budget failures and improved medium/large targets, but increased valid-but-incomplete failures, showing that step efficiency and completion discipline remain competing objectives. Soup-moonshot partially reversed that trade-off and fell to 96/384, so it was not adopted.
+- Soup78 combined complementary stage 7/8 wins. Moonshot reduced step-budget failures and improved medium/large targets, but increased valid-but-incomplete failures, showing that step efficiency and completion discipline remain competing objectives. Soup-moonshot partially reversed that trade-off and fell to 96/384, so it was not adopted. Stage 9 then recovered completion (valid-but-incomplete 54 to 36) by allowing eight-step chosen trajectories, at some cost in step-budget and arithmetic failures, and reached 113/384.
 
 ## Platforms used
 
@@ -226,7 +234,7 @@ Artifacts and links:
 - Writeup: https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeup
 - X post: https://x.com/LaoRay4/status/2131027352218128619
 
-Publication status: moonshot is adopted, merged, and published at 102/384 as merged-moonshot (private: false); soup-moonshot was rejected at 96/384. A stage9 completion-focused candidate from merged-moonshot is prepared but pending and not adopted; it replaces moonshot only if its 3-seed greedy total exceeds 102/384.
+Publication status: stage 9 is adopted at 113/384; merge-stage9 and the Hugging Face upload of merged-stage9 are pending. Moonshot remains the published checkpoint at 102/384 as merged-moonshot (private: false) until that upload completes; soup-moonshot was rejected at 96/384.
 
 ## Data boundary and safety
 
@@ -238,17 +246,17 @@ The verifier is deterministic and local to the task. It does not execute arbitra
 
 - This is a synthetic micro-puzzle distribution: three starts, three targets, values capped by the generator, and an eight-step answer limit. It is far smaller than real Santa puzzles.
 - Exact-match rate was 0. The model learned to find verifier-valid alternatives, not to reproduce gold programs.
-- The final margin over soup78 is three puzzles out of 384, and the >120/384 moonshot target was not reached. More seeds and fresh eval sets would strengthen the claim.
+- The final margin over moonshot is eleven puzzles out of 384, and the >120/384 target was not reached. More seeds and fresh eval sets would strengthen the claim.
 - There is no hard-curriculum stratified eval in the headline result, so hard-puzzle improvement is unproven.
 - There is no general regression benchmark in this writeup; improvement on this task should not be read as general reasoning improvement.
 - Rejection sampling can bias training toward prompts the model already solves. Replay and near-miss weighting mitigate that bias but do not eliminate it.
-- Stages 7, 8, and moonshot are preference-weighted SFT, not DPO or online RL. Rejected examples influence weighting and exclusion, not a pairwise loss.
+- Stages 7, 8, moonshot, and stage 9 are preference-weighted SFT, not DPO or online RL. Rejected examples influence weighting and exclusion, not a pairwise loss.
 
 ## Future work
 
 The most informative next steps would be:
 
-1. Evaluate moonshot on more seeds and a stratified hard set with more starts, targets, larger values, and longer gold programs.
+1. Evaluate stage 9 on more seeds and a stratified hard set with more starts, targets, larger values, and longer gold programs.
 2. Add remaining-target state to the trajectory format and test whether explicit state tracking improves completion without turning eval into harness-assisted search.
 3. Compare preference-weighted SFT with true DPO or another pairwise objective using the same chosen/rejected candidate pool.
 4. Measure diversity collapse across rejection generations and add a saturation or diversity gate before another loop.
@@ -257,4 +265,4 @@ The most informative next steps would be:
 
 ## Conclusion
 
-The strongest result is not simply that moonshot reached 102/384. It is the pattern across stages: trajectory SFT created the capability, two verifier rejection-sampling generations improved it, several plausible curricula failed for diagnosable reasons, near-miss-aware preference-weighted iterations and checkpoint averaging produced soup78, and stratified magnitude/step weighting produced the best checkpoint without reaching its >120/384 target. That is a compact, measurable example of verifier-guided RSI post-training—and a reminder that the quality of the feedback loop matters as much as the quantity of generated data.
+The strongest result is not simply that stage 9 reached 113/384. It is the pattern across stages: trajectory SFT created the capability, two verifier rejection-sampling generations improved it, several plausible curricula failed for diagnosable reasons, near-miss-aware preference-weighted iterations and checkpoint averaging produced soup78, stratified magnitude/step weighting produced moonshot, and a completion-focused iteration from moonshot produced the best checkpoint without reaching the >120/384 target. That is a compact, measurable example of verifier-guided RSI post-training—and a reminder that the quality of the feedback loop matters as much as the quantity of generated data.

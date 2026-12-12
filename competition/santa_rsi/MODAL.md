@@ -159,11 +159,11 @@ modal run modal_app.py --mode eval-stage4 --confirm SPEND --run-id santa-rsi-v1 
 modal run modal_app.py --mode merge-stage4 --confirm SPEND --run-id santa-rsi-v1
 ```
 
-Adopt stage 4 only if 3-seed total beats the best prior stage. `upload-hf` prefers merged-moonshot when present, then merged-stage8, merged-stage7, then merged-stage4.
+Adopt stage 4 only if 3-seed total beats the best prior stage. `upload-hf` prefers merged-stage9 when present, then merged-moonshot, merged-stage8, merged-stage7, then merged-stage4.
 
 ## 9. Upload merged model and dataset to Hugging Face
 
-The adopted moonshot checkpoint has been merged and published: soup-moonshot scored 96/384 and was rejected, and merged-moonshot was uploaded to Hugging Face with private: false, superseding stage8. The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
+Stage 9 is adopted at 113/384 above moonshot at 102/384; its merge and Hugging Face upload are pending (section 8i). Moonshot remains the published checkpoint: soup-moonshot scored 96/384 and was rejected, and merged-moonshot was uploaded to Hugging Face with private: false, superseding stage8. The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
 
 Windows cmd, private first:
 
@@ -174,7 +174,7 @@ set MODAL_IMAGE_BUILDER_VERSION=2025.06
 modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --model-repo <owner>/gemma4-santa-synthetic-rsi --dataset-repo <owner>/santa-synthetic-register-trajectories
 ```
 
-Check both repos on Hugging Face, then publish by rerunning with `--public` appended. The model card reports adopted moonshot at 102/384 held-out solved, soup78 at 99/384, stage 8 at 98/384, stage 7 at 95/384, stage 3 at 89/384, the unreached >120/384 target, rejected soup-moonshot at 96/384, and the non-adopted stage 4/5/soup345/stage6 candidates; the dataset card states synthetic puzzles only, with no Santa scored or practice puzzles. If a target repo already exists and is public, a private upload refuses instead of silently publishing into it.
+Check both repos on Hugging Face, then publish by rerunning with `--public` appended. The model card reports adopted stage 9 at 113/384 held-out solved, moonshot at 102/384, soup78 at 99/384, stage 8 at 98/384, stage 7 at 95/384, stage 3 at 89/384, the unreached >120/384 target, rejected soup-moonshot at 96/384, and the non-adopted stage 4/5/soup345/stage6 candidates; the dataset card states synthetic puzzles only, with no Santa scored or practice puzzles. If a target repo already exists and is public, a private upload refuses instead of silently publishing into it.
 
 ## 8d. Stage 7 preference-weighted SFT (adopted)
 
@@ -242,7 +242,7 @@ modal run modal_app.py --mode eval-soup78 --confirm SPEND --run-id santa-rsi-v1 
 modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
 ```
 
-## 8g. Compressed moonshot from soup78 (adopted and published, 102/384)
+## 8g. Compressed moonshot from soup78 (102/384; superseded by stage 9)
 
 Soup78 scored 33/33/33 = 99/384, above stage8 at 98/384, with
 max-target >1000 solved recovering 20 -> 24. The approved compressed
@@ -272,9 +272,9 @@ format 38 -> 36, medium-target solved 48 -> 52, large-target solved
 30 -> 54, unsolved hitting two targets 100 -> 116, paired
 moonshot-only 23 / soup78-only 20. `merge-moonshot` validates the
 adapter base as `merged-candidate-soup78` and writes
-`merged-moonshot`, after which `upload-hf` prefers it and requires
-stage7, stage8, and moonshot train data. The soup-moonshot probe
-below was rejected, so merged-moonshot is the upload winner. After all three evals, `diagnose-eval` includes the
+`merged-moonshot`. The soup-moonshot probe below was rejected.
+Stage 9 later superseded moonshot at 113/384, so merged-stage9 is
+now the upload winner once merged (section 8i). After all three evals, `diagnose-eval` includes the
 `moonshot` label and `paired_soup78_moonshot`. Check Modal credit
 before sampling: 8192 generations is about twice the stage8 sampling
 load, with a 4-hour timeout guard.
@@ -301,12 +301,13 @@ After `merge-moonshot`, equal-weight average
 `merged-candidate-soup78` and `merged-moonshot` into
 `merged-candidate-soup-moonshot`. This candidate is never an
 `upload-hf` preference. Adopt it only if the 3-seed total is greater
-than moonshot at 102/384; otherwise upload merged-moonshot. The probe
+than moonshot at 102/384. The probe
 scored 30/33/33 = 96/384, exact-match rate 0, and was rejected.
 Diagnosis versus moonshot: too-many-steps 174 -> 188,
 valid-but-incomplete 54 -> 41, paired moonshot-only 17 /
-soup-moonshot-only 11. Moonshot remains adopted at 102/384 and is published on
-Hugging Face as merged-moonshot (private: false).
+soup-moonshot-only 11. Moonshot was published on
+Hugging Face as merged-moonshot (private: false) and was later
+superseded by stage 9 at 113/384 (section 8i).
 
 ```bat
 modal run modal_app.py --mode merge-moonshot --confirm SPEND --run-id santa-rsi-v1
@@ -317,16 +318,10 @@ modal run modal_app.py --mode eval-soup-moonshot --confirm SPEND --run-id santa-
 modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
 ```
 
-Moonshot remains the winner; upload it with:
+Stage 9 is now the winner; its merge and upload commands are in
+section 8i.
 
-```bat
-modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --model-repo raylao/gemma4-santa-synthetic-rsi --dataset-repo raylao/santa-synthetic-register-trajectories --public
-```
-
-Confirm the upload result `merged` ends with `merged-moonshot` and
-`private` is false.
-
-## 8i. Stage 9 completion-focused candidate (pending, not adopted)
+## 8i. Stage 9 completion-focused iteration (adopted, 113/384; merge/upload pending)
 
 Stage 9 branches from the adopted `merged-moonshot` checkpoint to target
 moonshot's completion trade-off: valid-but-incomplete programs rose
@@ -347,10 +342,14 @@ counted and explicitly excluded. This is preference-weighted SFT, not
 DPO. Prepare returns `ready_for_stage9` only with at least 64 large
 pair prompts, at least 128 total pair prompts, and hard gold replay.
 Training keeps LoRA r64 attention-only at LR 5e-05 for at most 48
-steps on `lora-ep2`. Stage 9 is a candidate only: adopt it only if the
-3-seed greedy total is greater than moonshot at 102/384. `merge-stage9`
-writes `merged-candidate-stage9` and is never an `upload-hf`
-preference until that bar is passed and packaging is updated. Check
+steps on `lora-ep2`. Stage 9 scored 39/36/38 = 113/384, greater
+than moonshot at 102/384, and is adopted. Diagnosis versus
+moonshot: valid-but-incomplete 54 -> 36, format 36 -> 26,
+too-many-steps 174 -> 185, arithmetic 14 -> 21, magnitude solved
+24/52/26 -> 27/56/30, paired stage9-only 23 / moonshot-only 12.
+`merge-stage9` writes `merged-stage9`, after which `upload-hf`
+prefers it and requires stage7, stage8, moonshot, and stage9
+train data. Merge and upload are pending. Check
 Modal credit before sampling: 8192 generations, 4-hour timeout guard.
 
 ```bat
@@ -366,6 +365,15 @@ modal run modal_app.py --mode eval-stage9 --confirm SPEND --run-id santa-rsi-v1 
 modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
 ```
 
-Train only if `prepare-stage9` returns `ready_for_stage9`. Do not run
-`merge-stage9` or `upload-hf` for stage 9 unless the total exceeds
-102/384.
+Train only if `prepare-stage9` returns `ready_for_stage9`. The
+113/384 total passed the >102/384 bar, so merge and upload stage 9:
+
+```bat
+modal run modal_app.py --mode merge-stage9 --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode upload-hf --confirm SPEND --run-id santa-rsi-v1 --model-repo raylao/gemma4-santa-synthetic-rsi --dataset-repo raylao/santa-synthetic-register-trajectories --public
+```
+
+Confirm the upload result `merged` ends with `merged-stage9`,
+`private` is false, and `status` is complete, then verify the
+Hugging Face model card shows stage 9 at 113/384 before updating
+the writeup Space.

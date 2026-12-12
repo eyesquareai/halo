@@ -1,8 +1,8 @@
 {
-  "checkpoint": "checkpoint-moonshot/checkpoint-48",
+  "checkpoint": "checkpoint-stage9/checkpoint-48",
   "eval": {
-    "adopted_stage": "moonshot",
-    "adoption_status": "adopted_published_hf_soup_moonshot_rejected",
+    "adopted_stage": "stage9",
+    "adoption_status": "adopted_pending_merge_hf_upload",
     "base_solved": 6,
     "base_solved_rate": 0.015625,
     "decoding": "greedy",
@@ -24,7 +24,8 @@
         "stage2_solved": 22,
         "stage3_solved": 34,
         "stage7_solved": 31,
-        "stage8_solved": 33
+        "stage8_solved": 33,
+        "stage9_solved": 39
       },
       {
         "base_solved": 2,
@@ -36,7 +37,8 @@
         "stage2_solved": 29,
         "stage3_solved": 29,
         "stage7_solved": 31,
-        "stage8_solved": 35
+        "stage8_solved": 35,
+        "stage9_solved": 36
       },
       {
         "base_solved": 1,
@@ -48,7 +50,8 @@
         "stage2_solved": 21,
         "stage3_solved": 26,
         "stage7_solved": 33,
-        "stage8_solved": 30
+        "stage8_solved": 30,
+        "stage9_solved": 38
       }
     ],
     "soup78_solved": 99,
@@ -65,13 +68,72 @@
     "stage7_solved_rate": 0.24739583333333334,
     "stage8_solved": 98,
     "stage8_solved_rate": 0.2552083333333333,
+    "stage9_solved": 113,
+    "stage9_solved_rate": 0.2942708333333333,
     "total": 384
   },
   "model": "google/gemma-4-26B-A4B-it",
   "run_id": "santa-rsi-v1",
+  "stage9_candidate": {
+    "adoption_bar": ">102/384",
+    "chosen_max_steps": 8,
+    "diagnosis": {
+      "arithmetic_mismatch": 21,
+      "format": 26,
+      "invalid_division": 2,
+      "max_target_magnitude_solved": {
+        "101-1000": "56/204",
+        "<=100": "27/64",
+        ">1000": "30/116"
+      },
+      "too_many_steps": 185,
+      "unknown_register": 1,
+      "unsolved_early_done": 9,
+      "unsolved_targets_hit": {
+        "0": 77,
+        "1": 94,
+        "2": 98,
+        "3": 2
+      },
+      "valid_but_incomplete": 36
+    },
+    "exact": 0,
+    "paired_moonshot_stage9": {
+      "both_solved": 90,
+      "moonshot_only": 12,
+      "neither": 259,
+      "stage9_only": 23
+    },
+    "sample_prompts": 2048,
+    "samples_per_prompt": 4,
+    "seeds": [
+      {
+        "seed": 42,
+        "solved": 39
+      },
+      {
+        "seed": 43,
+        "solved": 36
+      },
+      {
+        "seed": 44,
+        "solved": 38
+      }
+    ],
+    "solved": 113,
+    "solved_rate": 0.2942708333333333,
+    "source_checkpoint": "merged-moonshot",
+    "status": "adopted_pending_merge_hf_upload",
+    "stratum_quotas": {
+      "large": 819,
+      "mid": 819,
+      "small": 410
+    },
+    "train_steps_cap": 48
+  },
   "training": {
     "hardware": "H200:2",
-    "method": "LoRA trajectory SFT + two verifier rejection sampling rounds + replay stage2/stage3 LoRA + stage7 preference-weighted SFT (not DPO) from merged stage3 + stage8 fresh preference-weighted SFT (not DPO) from merged stage7 + soup78 equal-weight average of merged stage7/stage8 + compressed moonshot stratified magnitude- and step-weighted preference SFT (not DPO) from soup78",
+    "method": "LoRA trajectory SFT + two verifier rejection sampling rounds + replay stage2/stage3 LoRA + stage7 preference-weighted SFT (not DPO) from merged stage3 + stage8 fresh preference-weighted SFT (not DPO) from merged stage7 + soup78 equal-weight average of merged stage7/stage8 + compressed moonshot stratified magnitude- and step-weighted preference SFT (not DPO) from soup78 + stage9 completion-focused stratified preference SFT (not DPO) from merged moonshot",
     "moonshot_base_checkpoint": "merged-candidate-soup78",
     "moonshot_method": "stratified_magnitude_step_weighted_preference_sft_not_dpo",
     "moonshot_sample_prompts": 2048,
@@ -113,20 +175,11 @@
     "stage8_base_checkpoint": "merged-stage7",
     "stage8_method": "preference_weighted_sft_not_dpo",
     "stage8_steps": 24,
+    "stage9_base_checkpoint": "merged-moonshot",
+    "stage9_method": "completion_focused_stratified_preference_sft_not_dpo",
+    "stage9_sample_prompts": 2048,
+    "stage9_samples_per_prompt": 4,
+    "stage9_steps": 48,
     "variant": "lora-ep2"
-  },
-  "stage9_candidate": {
-    "status": "pending_not_adopted",
-    "source_checkpoint": "merged-moonshot",
-    "adoption_bar": ">102/384",
-    "sample_prompts": 2048,
-    "samples_per_prompt": 4,
-    "stratum_quotas": {
-      "small": 410,
-      "mid": 819,
-      "large": 819
-    },
-    "chosen_max_steps": 8,
-    "train_steps_cap": 48
   }
 }
