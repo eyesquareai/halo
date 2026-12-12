@@ -1462,8 +1462,12 @@ def evaluate_impl(
     seed: int = 42,
     eval_n: int = 128,
     model_path: str = "latest",
+    seeds: str = "",
 ):
     require_confirm(confirm)
+    seed_list = [int(part) for part in seeds.split(",") if part.strip()] if seeds.strip() else [seed]
+    if not seed_list or len(set(seed_list)) != len(seed_list):
+        raise ValueError("seeds must be a comma-separated list of distinct integers.")
     if eval_n < 1 or eval_n > MAX_EVAL_ROWS:
         raise ValueError(f"eval_n must be between 1 and {MAX_EVAL_ROWS}.")
     import torch
@@ -1471,8 +1475,6 @@ def evaluate_impl(
     from santa_synthetic import generate_dataset, verify_answer
 
     directory = run_dir(run_id)
-    _, eval_rows = generate_dataset(seed, 8192, max(eval_n, 256))
-    eval_rows = eval_rows[:eval_n]
     if model_path == "base":
         resolved_model = MODEL_ID
     elif model_path == "latest":
@@ -1508,65 +1510,85 @@ def evaluate_impl(
     else:
         resolved_model = model_path
     model, tokenizer, base_model = load_model(resolved_model)
-    records = []
-    started = time.time()
-    for offset in range(0, len(eval_rows), 8):
-        batch = eval_rows[offset : offset + 8]
-        prompts = [
-            tokenizer.apply_chat_template(
-                [{"role": "user", "content": row["prompt"]}],
-                tokenize=False,
-                add_generation_prompt=True,
-            )
-            for row in batch
-        ]
-        inputs = tokenizer(prompts, return_tensors="pt", padding=True).to(model.device)
-        with torch.no_grad():
-            outputs = model.generate(
-                **inputs,
-                max_new_tokens=160,
-                do_sample=False,
-                pad_token_id=tokenizer.pad_token_id,
-            )
-        prompt_width = inputs["input_ids"].shape[1]
-        for row, output in zip(batch, outputs):
-            text = tokenizer.decode(output[prompt_width:], skip_special_tokens=True)
-            records.append(
-                {
-                    "starts": row["starts"],
-                    "targets": row["targets"],
-                    "gold": row["answer"],
-                    "prediction": text,
-                    "solved": verify_answer(row["starts"], row["targets"], text),
-                    "exact": text.strip() == row["answer"].strip(),
-                }
-            )
-    label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "stage6", "stage7", "stage8", "soup345", "soup78", "moonshot", "soup-moonshot", "stage9", "adapter", "merged"} else "trained"
-    result = {
+    results = []
+    for seed in seed_list:
+        _, eval_rows = generate_dataset(seed, 8192, max(eval_n, 256))
+        eval_rows = eval_rows[:eval_n]
+        records = []
+        started = time.time()
+        for offset in range(0, len(eval_rows), 8):
+            batch = eval_rows[offset : offset + 8]
+            prompts = [
+                tokenizer.apply_chat_template(
+                    [{"role": "user", "content": row["prompt"]}],
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+                for row in batch
+            ]
+            inputs = tokenizer(prompts, return_tensors="pt", padding=True).to(model.device)
+            with torch.no_grad():
+                outputs = model.generate(
+                    **inputs,
+                    max_new_tokens=160,
+                    do_sample=False,
+                    pad_token_id=tokenizer.pad_token_id,
+                )
+            prompt_width = inputs["input_ids"].shape[1]
+            for row, output in zip(batch, outputs):
+                text = tokenizer.decode(output[prompt_width:], skip_special_tokens=True)
+                records.append(
+                    {
+                        "starts": row["starts"],
+                        "targets": row["targets"],
+                        "gold": row["answer"],
+                        "prediction": text,
+                        "solved": verify_answer(row["starts"], row["targets"], text),
+                        "exact": text.strip() == row["answer"].strip(),
+                    }
+                )
+        label = model_path if model_path in {"base", "stage2", "stage3", "stage4", "stage5", "stage6", "stage7", "stage8", "soup345", "soup78", "moonshot", "soup-moonshot", "stage9", "adapter", "merged"} else "trained"
+        result = {
+            "run_id": run_id,
+            "label": label,
+            "model": resolved_model,
+            "seed": seed,
+            "eval_rows": len(records),
+            "solved": sum(record["solved"] for record in records),
+            "solved_rate": sum(record["solved"] for record in records) / len(records),
+            "exact": sum(record["exact"] for record in records),
+            "exact_rate": sum(record["exact"] for record in records) / len(records),
+            "elapsed_seconds": round(time.time() - started, 3),
+            "decoding": "greedy",
+        }
+        eval_dir = directory / "eval"
+        eval_dir.mkdir(parents=True, exist_ok=True)
+        (eval_dir / f"{label}-seed{seed}.json").write_text(
+            json.dumps(result, indent=2) + "\n", encoding="utf-8"
+        )
+        with (eval_dir / f"{label}-seed{seed}-predictions.jsonl").open(
+            "w", encoding="utf-8"
+        ) as handle:
+            for record in records:
+                handle.write(json.dumps(record) + "\n")
+        volume.commit()
+        results.append(result)
+    if len(results) == 1:
+        return results[0]
+    return {
         "run_id": run_id,
-        "label": label,
+        "label": results[0]["label"],
         "model": resolved_model,
-        "seed": seed,
-        "eval_rows": len(records),
-        "solved": sum(record["solved"] for record in records),
-        "solved_rate": sum(record["solved"] for record in records) / len(records),
-        "exact": sum(record["exact"] for record in records),
-        "exact_rate": sum(record["exact"] for record in records) / len(records),
-        "elapsed_seconds": round(time.time() - started, 3),
+        "seeds": seed_list,
+        "eval_rows": sum(result["eval_rows"] for result in results),
+        "solved": sum(result["solved"] for result in results),
+        "solved_rate": sum(result["solved"] for result in results) / sum(result["eval_rows"] for result in results),
+        "exact": sum(result["exact"] for result in results),
+        "exact_rate": sum(result["exact"] for result in results) / sum(result["eval_rows"] for result in results),
+        "elapsed_seconds": round(sum(result["elapsed_seconds"] for result in results), 3),
         "decoding": "greedy",
+        "per_seed": results,
     }
-    eval_dir = directory / "eval"
-    eval_dir.mkdir(parents=True, exist_ok=True)
-    (eval_dir / f"{label}-seed{seed}.json").write_text(
-        json.dumps(result, indent=2) + "\n", encoding="utf-8"
-    )
-    with (eval_dir / f"{label}-seed{seed}-predictions.jsonl").open(
-        "w", encoding="utf-8"
-    ) as handle:
-        for record in records:
-            handle.write(json.dumps(record) + "\n")
-    volume.commit()
-    return result
 
 
 @app.function(image=hopper_image, gpu="H200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=90 * 60, retries=0, max_containers=1)
@@ -1773,13 +1795,13 @@ TRAIN_STAGE9_FUNCTIONS = {"lora-ep2": train_stage9_lora_ep2, "lora-ep2-b200": tr
 
 
 @app.function(image=blackwell_image, gpu="B200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=60 * 60, retries=0, max_containers=1)
-def evaluate_b200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str):
-    return evaluate_impl(confirm, run_id, seed, eval_n, model_path)
+def evaluate_b200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str, seeds: str = ""):
+    return evaluate_impl(confirm, run_id, seed, eval_n, model_path, seeds)
 
 
 @app.function(image=hopper_image, gpu="H200", volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=60 * 60, retries=0, max_containers=1)
-def evaluate_h200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str):
-    return evaluate_impl(confirm, run_id, seed, eval_n, model_path)
+def evaluate_h200(confirm: str, run_id: str, seed: int, eval_n: int, model_path: str, seeds: str = ""):
+    return evaluate_impl(confirm, run_id, seed, eval_n, model_path, seeds)
 
 
 @app.function(image=hopper_image, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, secrets=[hf_secret], timeout=2 * 60 * 60, retries=0, max_containers=1)
@@ -2253,6 +2275,7 @@ def main(
     confirm: str = "",
     run_id: str = "santa-rsi-v1",
     seed: int = 42,
+    seeds: str = "",
     max_steps: int = 120,
     eval_n: int = 128,
     variant: str = "full-ep8",
@@ -2331,13 +2354,13 @@ def main(
     elif mode == "train":
         result = TRAIN_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-base":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "base")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "base", seeds)
     elif mode == "eval-trained":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "latest")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "latest", seeds)
     elif mode == "eval-adapter":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "adapter")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "adapter", seeds)
     elif mode == "eval-merged":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "merged")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "merged", seeds)
     elif mode == "sample-rejection":
         sampler = sample_rejection_b200 if hardware == "B200" else sample_rejection_h200
         result = sampler.remote(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
@@ -2346,7 +2369,7 @@ def main(
             raise ValueError("train-stage2 requires a LoRA variant")
         result = TRAIN_STAGE2_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage2":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage2")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage2", seeds)
     elif mode == "sample-rejection-stage3":
         sampler = sample_rejection_stage3_b200 if hardware == "B200" else sample_rejection_stage3_h200
         result = sampler.remote(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
@@ -2355,7 +2378,7 @@ def main(
             raise ValueError("train-stage3 requires a LoRA variant")
         result = TRAIN_STAGE3_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage3":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage3")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage3", seeds)
     elif mode == "sample-prefix-stage4":
         sampler = sample_prefix_stage4_b200 if hardware == "B200" else sample_prefix_stage4_h200
         result = sampler.remote(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
@@ -2364,7 +2387,7 @@ def main(
             raise ValueError("train-stage4 requires a LoRA variant")
         result = TRAIN_STAGE4_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage4":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage4")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage4", seeds)
     elif mode == "merge":
         result = merge_adapter.remote(confirm, run_id)
     elif mode == "merge-stage2":
@@ -2386,7 +2409,7 @@ def main(
             raise ValueError("train-stage5 requires lora-ep2 or lora-ep2-b200")
         result = TRAIN_STAGE5_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage5":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage5")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage5", seeds)
     elif mode == "prepare-stage6":
         result = prepare_stage6.remote(confirm, run_id)
     elif mode == "train-stage6":
@@ -2394,7 +2417,7 @@ def main(
             raise ValueError("train-stage6 requires lora-ep2 or lora-ep2-b200")
         result = TRAIN_STAGE6_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage6":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage6")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage6", seeds)
     elif mode == "prepare-stage7":
         result = prepare_stage7.remote(confirm, run_id)
     elif mode == "train-stage7":
@@ -2402,7 +2425,7 @@ def main(
             raise ValueError("train-stage7 requires lora-ep2 or lora-ep2-b200")
         result = TRAIN_STAGE7_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage7":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage7")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage7", seeds)
     elif mode == "merge-stage7":
         result = merge_adapter.remote(confirm, run_id, "checkpoint-stage7", "merged-stage7", "merged-stage3")
     elif mode == "sample-stage8":
@@ -2415,17 +2438,17 @@ def main(
             raise ValueError("train-stage8 requires lora-ep2 or lora-ep2-b200")
         result = TRAIN_STAGE8_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage8":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage8")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage8", seeds)
     elif mode == "merge-stage8":
         result = merge_adapter.remote(confirm, run_id, "checkpoint-stage8", "merged-stage8", "merged-stage7")
     elif mode == "make-soup345":
         result = make_soup345.remote(confirm, run_id)
     elif mode == "eval-soup345":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "soup345")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "soup345", seeds)
     elif mode == "make-soup78":
         result = make_soup78.remote(confirm, run_id)
     elif mode == "eval-soup78":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "soup78")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "soup78", seeds)
     elif mode == "sample-moonshot":
         sampler = sample_moonshot_b200 if hardware == "B200" else sample_moonshot_h200
         result = sampler.remote(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
@@ -2436,13 +2459,13 @@ def main(
             raise ValueError("train-moonshot requires lora-ep2 or lora-ep2-b200")
         result = TRAIN_MOONSHOT_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-moonshot":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "moonshot")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "moonshot", seeds)
     elif mode == "merge-moonshot":
         result = merge_adapter.remote(confirm, run_id, "checkpoint-moonshot", "merged-moonshot", "merged-candidate-soup78")
     elif mode == "make-soup-moonshot":
         result = make_soup_moonshot.remote(confirm, run_id)
     elif mode == "eval-soup-moonshot":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "soup-moonshot")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "soup-moonshot", seeds)
     elif mode == "sample-stage9":
         sampler = sample_stage9_b200 if hardware == "B200" else sample_stage9_h200
         result = sampler.remote(confirm, run_id, seed, sample_prompts, samples_per_prompt, temperature, curriculum)
@@ -2453,7 +2476,7 @@ def main(
             raise ValueError("train-stage9 requires lora-ep2 or lora-ep2-b200")
         result = TRAIN_STAGE9_FUNCTIONS[variant].remote(confirm, run_id, seed, max_steps)
     elif mode == "eval-stage9":
-        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage9")
+        result = evaluate.remote(confirm, run_id, seed, eval_n, "stage9", seeds)
     elif mode == "merge-stage9":
         result = merge_adapter.remote(confirm, run_id, "checkpoint-stage9", "merged-stage9", "merged-moonshot")
     else:

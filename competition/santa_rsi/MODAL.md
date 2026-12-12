@@ -163,7 +163,7 @@ Adopt stage 4 only if 3-seed total beats the best prior stage. `upload-hf` prefe
 
 ## 9. Upload merged model and dataset to Hugging Face
 
-Stage 9 is adopted at 113/384 above moonshot at 102/384; its merge and Hugging Face upload are pending (section 8i). Moonshot remains the published checkpoint: soup-moonshot scored 96/384 and was rejected, and merged-moonshot was uploaded to Hugging Face with private: false, superseding stage8. The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
+Stage 9 is adopted at 113/384 above moonshot at 102/384 and published to Hugging Face as merged-stage9 with private: false (section 8i), superseding moonshot. Soup-moonshot scored 96/384 and was rejected. The upload runs on Modal CPU from the volume, using the `huggingface-secret` secret (`HF_TOKEN` needs write access to the target repos). Repos are private by default; add `--public` only when you decide to publish. Replace `<owner>` with your Hugging Face username or org.
 
 Windows cmd, private first:
 
@@ -321,7 +321,7 @@ modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v
 Stage 9 is now the winner; its merge and upload commands are in
 section 8i.
 
-## 8i. Stage 9 completion-focused iteration (adopted, 113/384; merge/upload pending)
+## 8i. Stage 9 completion-focused iteration (adopted and published, 113/384)
 
 Stage 9 branches from the adopted `merged-moonshot` checkpoint to target
 moonshot's completion trade-off: valid-but-incomplete programs rose
@@ -349,7 +349,7 @@ too-many-steps 174 -> 185, arithmetic 14 -> 21, magnitude solved
 24/52/26 -> 27/56/30, paired stage9-only 23 / moonshot-only 12.
 `merge-stage9` writes `merged-stage9`, after which `upload-hf`
 prefers it and requires stage7, stage8, moonshot, and stage9
-train data. Merge and upload are pending. Check
+train data. Merged-stage9 is published to Hugging Face (private: false). Check
 Modal credit before sampling: 8192 generations, 4-hour timeout guard.
 
 ```bat
@@ -359,11 +359,11 @@ set MODAL_IMAGE_BUILDER_VERSION=2025.06
 modal run modal_app.py --mode sample-stage9 --confirm SPEND --run-id santa-rsi-v1 --seed 20261214 --sample-prompts 2048 --samples-per-prompt 4 --temperature 0.7 --curriculum stratified --hardware H200
 modal run modal_app.py --mode prepare-stage9 --confirm SPEND --run-id santa-rsi-v1
 modal run modal_app.py --mode train-stage9 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 48 --variant lora-ep2
-modal run modal_app.py --mode eval-stage9 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --eval-n 128 --hardware H200
-modal run modal_app.py --mode eval-stage9 --confirm SPEND --run-id santa-rsi-v1 --seed 43 --eval-n 128 --hardware H200
-modal run modal_app.py --mode eval-stage9 --confirm SPEND --run-id santa-rsi-v1 --seed 44 --eval-n 128 --hardware H200
+modal run modal_app.py --mode eval-stage9 --confirm SPEND --run-id santa-rsi-v1 --seeds 42,43,44 --eval-n 128 --hardware H200
 modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
 ```
+
+Any `eval-*` mode accepts `--seeds 42,43,44` to load the model once, run every seed in one container, write the usual per-seed JSON/predictions files, and print one aggregate result with `per_seed` breakdown. Without `--seeds`, `--seed` keeps the single-seed result shape.
 
 Train only if `prepare-stage9` returns `ready_for_stage9`. The
 113/384 total passed the >102/384 bar, so merge and upload stage 9:

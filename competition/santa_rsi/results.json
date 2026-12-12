@@ -2,7 +2,7 @@
   "checkpoint": "checkpoint-stage9/checkpoint-48",
   "eval": {
     "adopted_stage": "stage9",
-    "adoption_status": "adopted_pending_merge_hf_upload",
+    "adoption_status": "adopted_published",
     "base_solved": 6,
     "base_solved_rate": 0.015625,
     "decoding": "greedy",
@@ -123,7 +123,7 @@
     "solved": 113,
     "solved_rate": 0.2942708333333333,
     "source_checkpoint": "merged-moonshot",
-    "status": "adopted_pending_merge_hf_upload",
+    "status": "adopted_published",
     "stratum_quotas": {
       "large": 819,
       "mid": 819,

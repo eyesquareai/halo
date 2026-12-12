@@ -6,7 +6,7 @@ Team lead: @eyesquareai
 
 This submission is for the White Circle Halo Competition, post-training track `ft-gemma`. We post-trained `google/gemma-4-26B-A4B-it` to synthesize short register programs for synthetic arithmetic puzzles. The central question was not whether a model can memorize answers, but whether an exact verifier can turn the model's own successful attempts into better training data for the next generation.
 
-The adopted stage 9 model solved **113/384 (29.427%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model, **98/384 (25.521%)** for stage 8, **99/384 (25.781%)** for soup78, and **102/384 (26.562%)** for moonshot. Stage 9 is adopted; merge and Hugging Face upload of merged-stage9 are pending, and moonshot remains the published checkpoint (merged-moonshot, private: false) until that upload completes. The soup-moonshot probe scored 96/384 and was rejected. The >120/384 target was not reached.
+The adopted stage 9 model solved **113/384 (29.427%)** held-out puzzles under greedy decoding, compared with **6/384 (1.562%)** for the base model, **98/384 (25.521%)** for stage 8, **99/384 (25.781%)** for soup78, and **102/384 (26.562%)** for moonshot. Stage 9 is adopted and published to Hugging Face as merged-stage9 (private: false), superseding moonshot. The soup-moonshot probe scored 96/384 and was rejected. The >120/384 target was not reached.
 
 ## The task and why it is difficult
 
@@ -93,7 +93,7 @@ Stage 9  113  |█████████████████████�
 | Soup78: stage7+stage8 average | 33/128 | 33/128 | 33/128 | 99/384 | 25.781% | Superseded by moonshot and stage 9 |
 | Moonshot: stratified weighted SFT | 32/128 | 35/128 | 35/128 | 102/384 | 26.562% | Superseded by stage 9; published until stage 9 upload |
 | Soup-moonshot: soup78+moonshot average | 30/128 | 33/128 | 33/128 | 96/384 | 25.000% | Not adopted |
-| **Stage 9: completion-focused stratified SFT** | **39/128** | **36/128** | **38/128** | **113/384** | **29.427%** | **Adopted; merge/upload pending** |
+| **Stage 9: completion-focused stratified SFT** | **39/128** | **36/128** | **38/128** | **113/384** | **29.427%** | **Adopted and published** |
 
 The adoption rule for later candidates was strict: a candidate had to exceed the incumbent. Stage 7 had to exceed 89/384, stage 8 had to exceed stage 7's 95/384, soup78 had to exceed stage 8's 98/384, moonshot had to exceed soup78's 99/384, soup-moonshot had to exceed moonshot's 102/384, and stage 9 had to exceed moonshot's 102/384. A tie was not enough. This avoided replacing the submission for noise-level changes or a more stable but no better checkpoint.
 
@@ -183,7 +183,7 @@ A final equal-weight soup-moonshot average of soup78 and moonshot scored 30/128,
 
 Stage 9 branched from merged moonshot to target its completion trade-off. It sampled 2,048 fresh identity-disjoint prompts stratified 410/819/819 by small, medium, and large maximum target, with four candidates per prompt. Unlike moonshot's seven-step cap, the shortest verifier-solved chosen trajectory could use at most eight steps. Same-prompt near misses reaching at least two targets received magnitude weights small x1, medium x2, and large x3, multiplied by a step factor of x2 for at most seven steps or x1 for eight steps and capped at six repeats. Non-pair chosen trajectories and capped unsolved gold replay were x1; rejected near misses were excluded. Training ran for 48 steps at learning rate `5e-05` with LoRA r64 attention-only.
 
-Stage 9 scored 39/128, 36/128, and 38/128, for 113/384, exceeding moonshot under the >102/384 bar and becoming the adopted checkpoint; merge and Hugging Face upload are pending. Diagnosis versus moonshot showed valid-but-incomplete programs falling 54 to 36, format failures 36 to 26, and solved counts by maximum target rising from 24/52/26 to 27/56/30 for small/medium/large, while `too_many_steps` rose 174 to 185 and arithmetic mismatches rose 14 to 21. Unsolved puzzles hitting two of three targets fell 116 to 98, early DONE fell 13 to 9, and paired churn was stage9-only 23 versus moonshot-only 12. Relaxing the chosen-step cap recovered completion without giving back the solved-count gains.
+Stage 9 scored 39/128, 36/128, and 38/128, for 113/384, exceeding moonshot under the >102/384 bar and becoming the adopted checkpoint, published to Hugging Face as merged-stage9. Diagnosis versus moonshot showed valid-but-incomplete programs falling 54 to 36, format failures 36 to 26, and solved counts by maximum target rising from 24/52/26 to 27/56/30 for small/medium/large, while `too_many_steps` rose 174 to 185 and arithmetic mismatches rose 14 to 21. Unsolved puzzles hitting two of three targets fell 116 to 98, early DONE fell 13 to 9, and paired churn was stage9-only 23 versus moonshot-only 12. Relaxing the chosen-step cap recovered completion without giving back the solved-count gains.
 
 ## Failure diagnosis
 
@@ -234,7 +234,7 @@ Artifacts and links:
 - Writeup: https://huggingface.co/spaces/raylao/gemma4-santa-synthetic-rsi-writeup
 - X post: https://x.com/LaoRay4/status/2131027352218128619
 
-Publication status: stage 9 is adopted at 113/384; merge-stage9 and the Hugging Face upload of merged-stage9 are pending. Moonshot remains the published checkpoint at 102/384 as merged-moonshot (private: false) until that upload completes; soup-moonshot was rejected at 96/384.
+Publication status: stage 9 is adopted at 113/384 and published to Hugging Face as merged-stage9 (private: false), superseding moonshot at 102/384; soup-moonshot was rejected at 96/384.
 
 ## Data boundary and safety
 
