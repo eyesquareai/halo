@@ -74,6 +74,32 @@
   },
   "model": "google/gemma-4-26B-A4B-it",
   "run_id": "santa-rsi-v1",
+  "stage10_candidate": {
+    "adoption_bar": ">113/384",
+    "chosen_max_steps": 8,
+    "magnitude_weights": {
+      "large": 3,
+      "mid": 2,
+      "small": 1
+    },
+    "min_large_preference_pair_prompts": 64,
+    "min_total_preference_pair_prompts": 128,
+    "sample_prompts": 2048,
+    "samples_per_prompt": 4,
+    "source_checkpoint": "merged-stage9",
+    "source_solved": "113/384",
+    "status": "pending_not_adopted",
+    "step_weight": {
+      "8": 1,
+      "<=7": 2
+    },
+    "stratum_quotas": {
+      "large": 819,
+      "mid": 819,
+      "small": 410
+    },
+    "train_steps_cap": 48
+  },
   "stage9_candidate": {
     "adoption_bar": ">102/384",
     "chosen_max_steps": 8,

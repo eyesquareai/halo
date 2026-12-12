@@ -377,3 +377,41 @@ Confirm the upload result `merged` ends with `merged-stage9`,
 `private` is false, and `status` is complete, then verify the
 Hugging Face model card shows stage 9 at 113/384 before updating
 the writeup Space.
+
+## 8j. Stage 10 completion-focused iteration (candidate, bar >113/384)
+
+Stage 10 iterates the exact stage 9 recipe from the adopted and
+published `merged-stage9` checkpoint (113/384): 2048 fresh
+identity-disjoint stratified prompts x 4 candidates (1 greedy + 3 at
+temperature 0.7), small/mid/large quotas 410/819/819, known and
+previously sampled candidate identities excluded. `prepare-stage10`
+keeps verifier-solved chosen trajectories of at most 8 steps; high
+weight requires a same-prompt near-miss hitting at least two targets:
+magnitude weight small x1 / mid x2 / large x3, times step factor x2
+for <=7 steps or x1 for 8 steps, capped at 6 repeats. Non-pair chosen
+x1, unsolved gold x1 capped at the chosen-prompt count, rejected
+near-misses excluded; preference-weighted SFT, not DPO. Prepare
+returns `ready_for_stage10` only with at least 64 large pair prompts,
+at least 128 total pair prompts, and hard gold replay. Training is
+LoRA r64 attention-only at LR 5e-05 for at most 48 steps on
+`lora-ep2`. Adoption bar is strictly above stage 9: **>113/384** on
+seeds 42/43/44. At or below 113/384, do not merge for promotion and
+do not upload; stage 9 remains adopted and published. `merge-stage10`
+writes only `merged-candidate-stage10` and is never an `upload-hf`
+preference, so `upload-hf` still prefers `merged-stage9`. Check Modal
+credit before sampling: 8192 generations, 4-hour timeout guard.
+
+```bat
+git pull origin work
+cd competition\santa_rsi
+set MODAL_IMAGE_BUILDER_VERSION=2025.06
+modal run modal_app.py --mode sample-stage10 --confirm SPEND --run-id santa-rsi-v1 --seed 20261215 --sample-prompts 2048 --samples-per-prompt 4 --temperature 0.7 --curriculum stratified --hardware H200
+modal run modal_app.py --mode prepare-stage10 --confirm SPEND --run-id santa-rsi-v1
+modal run modal_app.py --mode train-stage10 --confirm SPEND --run-id santa-rsi-v1 --seed 42 --max-steps 48 --variant lora-ep2
+modal run modal_app.py --mode eval-stage10 --confirm SPEND --run-id santa-rsi-v1 --seeds 42,43,44 --eval-n 128 --hardware H200
+modal run modal_app.py --mode diagnose-eval --confirm SPEND --run-id santa-rsi-v1
+```
+
+Train only if `prepare-stage10` returns `ready_for_stage10`. Report
+the aggregate eval total and diagnose output before any merge or
+upload decision.
